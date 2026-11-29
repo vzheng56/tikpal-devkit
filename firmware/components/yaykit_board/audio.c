@@ -16,6 +16,16 @@ static const audio_codec_ctrl_if_t *s_spk_ctrl;
 static uint32_t                      s_rate; /* 0 until started */
 static uint32_t                      s_frame_samples, s_frames;
 
+/* The microphones set up once (audio_mic_setup): the I2S data interface the two codec devices share, the ES7210's
+ * own interface and the config it was made with (audio_mic_reset opens it again from that). */
+static const audio_codec_data_if_t *s_data_if;
+static const audio_codec_if_t      *s_mic_codec;
+static es7210_codec_cfg_t           s_mic_cfg;
+static esp_codec_dev_sample_info_t  s_mic_fs;
+static bool                         s_mic_set_up, s_mic_listening, s_mic_powered;
+static float                        s_mic_gain = AUDIO_MIC_GAIN_DB;
+static audio_mic_counts_t           s_mic_counts;
+
 esp_err_t audio_init(void)
 {
     return audio_init_rate(AUDIO_SAMPLE_RATE);
@@ -106,6 +116,7 @@ esp_err_t audio_init_cfg(const audio_config_t *cfg)
     const audio_codec_data_if_t *data_if = audio_codec_new_i2s_data(&i2s_cfg);
     const audio_codec_gpio_if_t *gpio_if = audio_codec_new_gpio();
     ESP_RETURN_ON_FALSE(data_if && gpio_if, ESP_FAIL, TAG, "data interface");
+    s_data_if = data_if;
 
     /* ---- ES8311 speaker codec (I2C 0x18) ---- */
     audio_codec_i2c_cfg_t spk_i2c = {
@@ -142,6 +153,8 @@ esp_err_t audio_init_cfg(const audio_config_t *cfg)
         if (mic_codec) {
             esp_codec_dev_cfg_t mic_dev = { .dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = mic_codec, .data_if = data_if };
             s_mic = esp_codec_dev_new(&mic_dev);
+            s_mic_codec = mic_codec;
+            s_mic_cfg = es7210;
         }
     }
     if (!s_mic) {
@@ -169,4 +182,120 @@ esp_codec_dev_handle_t audio_mic(void)
 const audio_codec_ctrl_if_t *audio_speaker_ctrl(void)
 {
     return s_spk_ctrl;
+}
+
+/* ---------------------------------------------------------------- the microphones, set up once (audio.h) */
+
+/* esp_codec_dev's I2S layer disables a channel before it formats it, and logs "not enabled" when it already was. */
+static void i2s_quiet(bool quiet)
+{
+    esp_log_level_set("i2s_common", quiet ? ESP_LOG_NONE : ESP_LOG_ERROR);
+}
+
+esp_err_t audio_mic_setup(void)
+{
+    if (s_mic_set_up) return ESP_OK;
+    if (!s_mic || !s_data_if || !s_rate) return ESP_ERR_INVALID_STATE;
+    s_mic_fs = (esp_codec_dev_sample_info_t){
+        .sample_rate     = s_rate,
+        .channel         = AUDIO_MIC_SLOTS,
+        .channel_mask    = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1) |
+                           ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3),
+        .bits_per_sample = 16,
+    };
+    /* The one open: the receive channel's format, the ES7210's sample rate and format, its start (powered, bias on),
+     * then the gain. The codec device stays open from here on, so audio_mic() reads; listening is the channel alone. */
+    i2s_quiet(true);
+    int r = esp_codec_dev_open(s_mic, &s_mic_fs);
+    i2s_quiet(false);
+    ESP_RETURN_ON_FALSE(r == ESP_CODEC_DEV_OK, ESP_FAIL, TAG, "ES7210 set-up: %d", r);
+    r = esp_codec_dev_set_in_gain(s_mic, s_mic_gain);
+    if (r != ESP_CODEC_DEV_OK) ESP_LOGW(TAG, "ES7210 gain: %d", r);
+    s_mic_set_up = s_mic_powered = s_mic_listening = true;
+    const esp_err_t off = audio_mic_listen(false);
+    ESP_LOGI(TAG, "microphones set up: %u Hz, %.0f dB, powered, not listening", (unsigned)s_rate, s_mic_gain);
+    return off;
+}
+
+esp_err_t audio_mic_listen(bool on)
+{
+    if (!s_mic_set_up) return ESP_ERR_INVALID_STATE;
+    if (on == s_mic_listening) return ESP_OK;
+    int r = ESP_CODEC_DEV_OK;
+    i2s_quiet(true);
+    /* What esp_codec_dev_open() and _close() did to the data interface, and nothing of what they did to the codec. The
+     * format first: when the speaker is not playing, that also starts the transmit channel, which clocks the port. */
+    if (on) r = s_data_if->set_fmt(s_data_if, ESP_CODEC_DEV_TYPE_IN, &s_mic_fs);
+    if (r == ESP_CODEC_DEV_OK) r = s_data_if->enable(s_data_if, ESP_CODEC_DEV_TYPE_IN, on);
+    i2s_quiet(false);
+    s_mic_listening = on && r == ESP_CODEC_DEV_OK;
+    return r == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+bool audio_mic_listening(void)
+{
+    return s_mic_listening;
+}
+
+esp_err_t audio_mic_set_gain(float db)
+{
+    if (!s_mic_set_up) return ESP_ERR_INVALID_STATE;
+    if (db == s_mic_gain) return ESP_OK;
+    s_mic_gain = db;
+    if (!s_mic_powered) return ESP_OK; /* written at power on */
+    s_mic_counts.gain_writes++;
+    return esp_codec_dev_set_in_gain(s_mic, db) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+float audio_mic_gain(void)
+{
+    return s_mic_gain;
+}
+
+esp_err_t audio_mic_power(bool on)
+{
+    if (!s_mic_set_up) return ESP_ERR_INVALID_STATE;
+    if (on == s_mic_powered) return ESP_OK;
+    if (!on && s_mic_listening) return ESP_ERR_INVALID_STATE;
+    int r = s_mic_codec->enable(s_mic_codec, on);
+    /* Its start writes each input's gain from a field nothing sets (0 dB; esp_codec_dev 1.5.11, es7210_mic_select):
+     * the gain again after it, as esp_codec_dev_open() does. */
+    if (r == ESP_CODEC_DEV_OK && on) r = esp_codec_dev_set_in_gain(s_mic, s_mic_gain);
+    if (r != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "ES7210 power %s: %d", on ? "on" : "off", r);
+        return ESP_FAIL;
+    }
+    s_mic_powered = on;
+    if (on) s_mic_counts.power_ons++;
+    else s_mic_counts.power_offs++;
+    return ESP_OK;
+}
+
+bool audio_mic_powered(void)
+{
+    return s_mic_powered;
+}
+
+esp_err_t audio_mic_reset(void)
+{
+    if (!s_mic_set_up) return ESP_ERR_INVALID_STATE;
+    const bool listening = s_mic_listening;
+    s_mic_counts.resets++;
+    i2s_quiet(true);
+    esp_codec_dev_close(s_mic);       /* the ES7210 stopped, the receive channel off */
+    s_mic_codec->close(s_mic_codec); /* ... and closed, so its open runs again: */
+    int r = s_mic_codec->open(s_mic_codec, &s_mic_cfg, sizeof(s_mic_cfg)); /* the reset, the clocks, bias, HPFs */
+    if (r == ESP_CODEC_DEV_OK) r = esp_codec_dev_open(s_mic, &s_mic_fs); /* format, sample rate, start */
+    i2s_quiet(false);
+    if (r == ESP_CODEC_DEV_OK) r = esp_codec_dev_set_in_gain(s_mic, s_mic_gain);
+    s_mic_powered = r == ESP_CODEC_DEV_OK;
+    s_mic_listening = true; /* esp_codec_dev_open() turned the channel on, whatever it returned */
+    if (!listening) audio_mic_listen(false);
+    if (r != ESP_CODEC_DEV_OK) ESP_LOGE(TAG, "ES7210 reset: %d", r);
+    return r == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+void audio_mic_counts(audio_mic_counts_t *out)
+{
+    *out = s_mic_counts;
 }

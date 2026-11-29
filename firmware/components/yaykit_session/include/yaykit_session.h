@@ -99,6 +99,10 @@ esp_err_t yk_session_close(uint32_t timeout_ms);
 bool yk_session_hold(bool hold);  // false when it does not apply (the USB bridge, not started)
 /** Held closed on purpose (yk_session_hold(true)): a session that is not up then is not a network fault. */
 bool yk_session_held(void);
+/** The WebSocket client's task: the least of its stack never used (bytes, FreeRTOS's high-water mark) as seen after each
+ *  text message it handed on, since start; 0 before the first (Yay 0.3: its stack is small, the messages grew). The
+ *  development USB bridge's messages are its console's. Any task. */
+uint32_t yk_session_ws_stack_left(void);
 
 typedef struct {
     uint32_t connects, drops;
@@ -112,6 +116,12 @@ void yk_session_stats(yk_session_stats_t *out);
 void yk_session_drop(yk_drop_t *out);
 /** A report carrying `n` drops went out: those are said (the latest stays known). */
 void yk_session_drop_taken(uint32_t n);
+
+/** Development builds only (CONFIG_YAY_DEV; Yay's `yay consent`): as if the platform said the account's voice consent now
+ *  (两套部署 · 语音同意): 1 allowed, 0 refused (as consent.voice), -1 untold (as a hello.ok without voiceConsent). Kept as
+ *  those are (yaykit_cloud's yk_voice_consent.h), NVS written here: an internal-RAM stack (the console's). Nothing is sent,
+ *  on_message hears nothing: the caller tells its own loop. Not built in a release. */
+void yk_session_dev_voice(int8_t said);
 
 /** `session stat` and, in development builds, `ys <c|d|t|b> [base64]` for the USB bridge. */
 esp_err_t yk_session_register_console(void);

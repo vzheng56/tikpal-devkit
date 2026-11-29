@@ -6,6 +6,7 @@
 
 #include <sys/time.h>
 
+#include "esp_attr.h"
 #include "esp_console.h"
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -25,6 +26,8 @@
 #include "yk_conn_drop.h"
 #include "yk_conn_timing.h"
 #include "yk_ticket.h"
+#include "yk_voice_consent.h"
+#include "yk_voice_store.h"
 #if __has_include("esp_tls_errors.h")
 #include "esp_tls_errors.h"
 _Static_assert(ESP_ERR_ESP_TLS_CANNOT_RESOLVE_HOSTNAME == YK_DROP_TLS_CANNOT_RESOLVE &&
@@ -60,7 +63,7 @@ static const char *TAG = "yk_session";
 
 // BIT_PEER_CLOSE: the server's close frame came (yk_session_close waits for it); BIT_GONE: the client said the
 // connection went (BIT_DOWN is the task's, which clears it).
-enum { BIT_UP = 1, BIT_DOWN = 2, BIT_KICK = 4, BIT_REAUTH = 8, BIT_PEER_CLOSE = 16, BIT_GONE = 32 };
+enum { BIT_UP = 1, BIT_DOWN = 2, BIT_KICK = 4, BIT_REAUTH = 8, BIT_PEER_CLOSE = 16, BIT_GONE = 32, BIT_VOICE = 64 };
 
 static struct {
     yk_session_config_t cfg;
@@ -290,10 +293,20 @@ static void connected(const yk_srv_msg_t *m) {
 
 // ---------------------------------------------------------------- receiving
 
+static volatile uint32_t s_ws_stack_left;  // yk_session_ws_stack_left: the least seen after a message, 0 none yet
+
 static void got_text(const char *json, size_t len) {
     S.st.recv_text++;
-    yk_srv_msg_t m;
+    // Not on the WebSocket client's task's stack (a few KB left on it: yk_srv_msg_t grew with 0.3's buddy.set and
+    // face.set, 固件总策划 11-24), nor in internal RAM: PSRAM. Only that task parses (the development bridge's `ys t`
+    // stands in for it while the bridge is the connection). yk_proto_parse clears it each time.
+    EXT_RAM_BSS_ATTR static yk_srv_msg_t m;
     const yk_srv_type_t type = yk_proto_parse(json, len, &m);
+    // 两套部署 · 语音同意, 设备从源头不发: what the platform says of the account's voice consent is kept before anyone hears of
+    // it (RAM at once, NVS from the session's task): every hello.ok (left out: untold) and consent.voice. From here on
+    // the user's voice is held back here too (yk_session_send, yk_session_send_audio) and in each component's own way.
+    int8_t said;
+    if (yk_proto_voice_then(&m, &said) && yk_voice_consent_set(said)) xEventGroupSetBits(S.events, BIT_VOICE);
     if (type == YK_SRV_HELLO_OK) {
         S.attempt = 0;  // only now is the connection good: a server that takes the socket and closes it again must not
                         // be hammered every second
@@ -310,7 +323,12 @@ static void got_text(const char *json, size_t len) {
         S.cfg.on_message(&m, S.cfg.ctx);
     }
     yk_proto_free(&m);
+    // Its least ever, after the deepest a message goes (parsing it, on_message): the acceptance reads it (0.3).
+    const uint32_t left = (uint32_t)uxTaskGetStackHighWaterMark(NULL);
+    if (!s_ws_stack_left || left < s_ws_stack_left) s_ws_stack_left = left;
 }
+
+uint32_t yk_session_ws_stack_left(void) { return s_ws_stack_left; }
 
 static void got_binary(const uint8_t *frame, size_t len) {
     int stream, line, seq;
@@ -358,6 +376,12 @@ static esp_err_t send_raw(bool text, const uint8_t *data, size_t len, bool hello
 
 esp_err_t yk_session_send(char *json) {
     if (!json) return ESP_ERR_INVALID_ARG;
+    // 语音同意: the account has not agreed to voice, so no turn of the user's begins (the app's own check came first,
+    // this is the last one: a consent.voice just in). yk_proto writes `type` first.
+    if (yk_voice_consent_denied() && !strncmp(json, "{\"type\":\"listen.start\"", 22)) {
+        free(json);
+        return ESP_ERR_INVALID_STATE;
+    }
     const esp_err_t err = send_raw(true, (const uint8_t *)json, strlen(json), false);
     if (err == ESP_OK) S.st.sent_text++;
     free(json);
@@ -366,7 +390,7 @@ esp_err_t yk_session_send(char *json) {
 
 esp_err_t yk_session_send_audio(const uint8_t *packet, size_t bytes) {
     if (bytes > FRAME_MAX - YK_PROTO_HEADER) return ESP_ERR_INVALID_SIZE;
-    if (!S.frame) return ESP_ERR_INVALID_STATE;
+    if (!S.frame || yk_voice_consent_denied()) return ESP_ERR_INVALID_STATE;  // 语音同意: not one byte of it
     const size_t len = yk_proto_frame(S.frame, YK_PROTO_STREAM_MIC, 0, S.seq++, packet, bytes);  // one sender
     const esp_err_t err = send_raw(false, S.frame, len, false);
     if (err == ESP_OK) S.st.sent_audio++;
@@ -374,6 +398,13 @@ esp_err_t yk_session_send_audio(const uint8_t *packet, size_t bytes) {
 }
 
 void yk_session_new_turn(void) { S.seq = 0; }
+
+#if CONFIG_YAY_DEV
+void yk_session_dev_voice(int8_t said) {
+    if (yk_voice_consent_set(said)) yk_voice_consent_save();
+    printf("YAY_NET dev voiceConsent=%d\n", said);
+}
+#endif
 
 /** Internal RAM at each step of connecting, numbers only: where the lowest at the start comes from. */
 static void stage(const char *name) {
@@ -653,7 +684,9 @@ static void session_task(void *arg) {
             if (S.state == YK_SESSION_UP) {
                 if (!S.usb) drop_back();
                 for (;;) {
-                    const EventBits_t got = xEventGroupWaitBits(S.events, BIT_DOWN | BIT_REAUTH, pdTRUE, pdFALSE, portMAX_DELAY);
+                    const EventBits_t got =
+                        xEventGroupWaitBits(S.events, BIT_DOWN | BIT_REAUTH | BIT_VOICE, pdTRUE, pdFALSE, portMAX_DELAY);
+                    if (got & BIT_VOICE) yk_voice_consent_save();  // this task's stack is internal: NVS
                     if (got & BIT_REAUTH) reauth();
                     if (got & BIT_DOWN) break;
                 }

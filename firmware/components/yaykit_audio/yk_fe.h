@@ -29,6 +29,11 @@ typedef struct {
 extern const yk_mics_t YK_MICS_TIKPAL_R1;
 /** The same board with I2S at 16 kHz (the main firmware): the front end skips the resampler. */
 extern const yk_mics_t YK_MICS_TIKPAL_R1_16K;
+/** Tikpal R1, the 2026-11 board (yk_mic_board.h, r1b): three single-ended microphones, slot0 top left, slot2 bottom
+ *  left, slot3 top right (from the schematic), all the same polarity; slot1 = speaker loopback; 16 kHz. Combines
+ *  slot0 and slot2 as before; using all three is for later (docs/delivery/2026-11-23-新麦克风板-反馈和对比测试方案.md
+ *  6.5). */
+extern const yk_mics_t YK_MICS_TIKPAL_R1B;
 
 typedef enum {
     YK_AUDIO_RECORD,        // long recordings, no playback: steady steering, slow gain
@@ -47,6 +52,10 @@ typedef struct {
     float shelf_hz, shelf_db;                // low-frequency make-up for the differential pairs; 0 dB = off
     float agc_target_dbfs, agc_min_db, agc_max_db, agc_up_db_s, agc_down_db_s;
     float limit_dbfs, limit_release_ms;
+    // Yay 0.3 (转写做精 ⑥, the service's fe.agc false): no automatic gain, every sample times fixed_gain_db, the
+    // limiter as ever (its release as set). false: the automatic gain, as before.
+    bool fixed_gain;
+    float fixed_gain_db;
 } yk_fe_config_t;
 
 /** Settings for a mode. The values are a starting point until the baseline recordings tune them. */
@@ -62,15 +71,25 @@ typedef struct {
     yk_limiter_t limiter;
     yk_gate_t gate;
     float a[YK_FE_MAX_IN], b[YK_FE_MAX_IN];
+    // yk_fe_resume(): the next frame settles the high-passes; the output's fade-in, in samples at mics.rate
+    bool settle;
+    uint32_t fade_n, fade_at;
+    float gain;  // cfg.fixed_gain: fixed_gain_db as a factor (yk_fe_init)
 } yk_fe_t;
 
 void yk_fe_init(yk_fe_t *fe, const yk_mics_t *mics, const yk_fe_config_t *cfg);
+
+/** The next frame joins the signal in the middle (the open's first reads were dropped, yk_mic_board.h): the
+ *  high-passes start settled on that frame's DC instead of at rest, so the microphones' slow drift after power-up
+ *  is no step at the first sample (40–120 Hz, about −45 dBFS on r1b, 6.5), and the output fades in over fade_ms.
+ *  Not called, nothing changes. */
+void yk_fe_resume(yk_fe_t *fe, float fade_ms);
 
 /** First stage: `frames` interleaved TDM frames (at most YK_FE_MAX_IN, one 20 ms frame per call keeps the
  *  steering's time constant in step) to 16 kHz mono floats; at mics.rate 16000 without resampling. Returns how
  *  many were written to out. */
 size_t yk_fe_capture(yk_fe_t *fe, const int16_t *tdm, size_t frames, float *out);
 
-/** Second stage, after noise suppression: gain and limiter in place, then PCM16. `speech` is the voice-activity
+/** Second stage, after noise suppression: gain (automatic, or cfg.fixed_gain's) and limiter in place, then PCM16. `speech` is the voice-activity
  *  decision for these samples; pass a negative value to use the built-in energy gate. Returns the level 0..100. */
 uint8_t yk_fe_finish(yk_fe_t *fe, float *x, size_t n, int speech, int16_t *pcm);

@@ -20,6 +20,8 @@
 #include "yk_api.h"  // yk_api_error_consent
 #include "yk_api_stream.h"
 #include "yk_http.h"
+#include "yk_voice_consent.h"
+#include "yk_voice_store.h"
 
 #define IDLE_MS    45000  // a kept connection unused this long is closed: under the service's 72 s keep-alive and
                           // whatever the hop before it keeps (the next chunk comes every ~30 s)
@@ -41,6 +43,23 @@ void yk_cloud_stream_set_stop(bool (*stop)(void)) { s_stop = stop; }
 yk_cloud_consent_t yk_cloud_stream_consent(void) { return s_consent; }
 
 static bool stopped(void) { return s_stop && s_stop(); }
+
+/** 两套部署 · 语音同意, 设备从源头不发: DENIED was kept: a fresh token first, at most every 10 s (yk_voice_consent_held:
+ *  its answer says voiceConsent), the kept connection closed before it (two TLS sessions never at once); a stopped step
+ *  asks nothing (call() says STOPPED). Still DENIED: each of the three is refused here as the platform would (403
+ *  OPERATION_NOT_ALLOWED, consent "voice"), not a byte sent, so the upload waits as for that refusal (yaykit_recstore,
+ *  the recording card) and the recording stays on the device. */
+static bool voice_held(const char **code) {
+    if (!yk_voice_consent_denied()) return false;
+    if (yk_voice_consent_recheck_due()) {
+        if (stopped()) return false;
+        yk_cloud_stream_close();
+    }
+    if (!yk_voice_consent_held()) return false;
+    *code = "OPERATION_NOT_ALLOWED";
+    s_consent = YK_CLOUD_CONSENT_VOICE;
+    return true;
+}
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
@@ -174,6 +193,7 @@ esp_err_t yk_cloud_stream_register(const yk_cloud_stream_t *file, yk_cloud_strea
     char path[128];
     s_consent = YK_CLOUD_CONSENT_NONE;  // each of the three: only its own refusal says it
     memset(out, 0, sizeof(*out));
+    if (voice_held(code)) return ESP_FAIL;
     if (!yk_api_stream_path(file->id, 0, path, sizeof(path))) {
         *code = "VALIDATION_ERROR";
         return ESP_ERR_INVALID_ARG;
@@ -199,6 +219,7 @@ esp_err_t yk_cloud_stream_chunk(const char *id, int seq, const uint8_t *data, si
                                 const char **code) {
     char path[128];
     s_consent = YK_CLOUD_CONSENT_NONE;
+    if (voice_held(code)) return ESP_FAIL;
     if (seq < 1 || !yk_api_stream_path(id, seq, path, sizeof(path))) {
         *code = "VALIDATION_ERROR";
         return ESP_ERR_INVALID_ARG;
@@ -214,6 +235,7 @@ esp_err_t yk_cloud_stream_chunk(const char *id, int seq, const uint8_t *data, si
 esp_err_t yk_cloud_stream_complete(const char *id, const yk_cloud_stream_end_t *end, const char **code) {
     char path[128];
     s_consent = YK_CLOUD_CONSENT_NONE;
+    if (voice_held(code)) return ESP_FAIL;
     if (!yk_api_stream_path(id, -1, path, sizeof(path))) {
         *code = "VALIDATION_ERROR";
         return ESP_ERR_INVALID_ARG;

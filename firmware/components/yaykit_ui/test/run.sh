@@ -15,8 +15,9 @@ ACCENT_I="-I../generated"
 ACCENT_C="../yk_accent.c"
 cc $ACCENT_I $WORDS_I -std=c11 -Wall -Wextra -Werror -O1 -I.. -I../include -Istub -o "$OUT/test_ui" test_ui.c ../yk_ui_logic.c $WORDS_C $ACCENT_C -lm
 "$OUT/test_ui"
-# The shared notices' words in the four languages, held to yay/test/text_width.h (两套部署 · 语音单独同意 V3): at the
-# notice line's default height and the extensions' y 404. A kit has no yay/, and goes without it (as yaykit_app's).
+# The shared notices' words in the four languages, held to yay/test/text_width.h (两套部署 · 语音单独同意 V3), and the
+# notice line's height worked out from the widest (YK_NOTICE_Y, 2026-11-22). A kit has no yay/, and goes without it (as
+# yaykit_app's).
 if [ -f ../../../yay/test/text_width.h ]; then
   cc $ACCENT_I $WORDS_I -std=c11 -Wall -Wextra -Werror -O1 -I.. -I../include -Istub -I../../../yay/test \
     -o "$OUT/test_words_fit" test_words_fit.c ../yk_ui_logic.c $WORDS_C $ACCENT_C -lm
@@ -24,6 +25,18 @@ if [ -f ../../../yay/test/text_width.h ]; then
 else
   echo "yk_notice words: widths left out (no yay/test/text_width.h)"
 fi
+# Every app here puts the line at YK_NOTICE_Y (2026-11-22: all of them moved together), and 0 means it too.
+python3 -I - ../yk_notice.c ../../.. <<'PY'
+import glob, os, re, sys
+assert "const int cy = y ? y : YK_NOTICE_Y;" in open(sys.argv[1]).read(), "0 is YK_NOTICE_Y"
+calls = []
+for path in sorted(glob.glob(os.path.join(sys.argv[2], "*", "main", "*.c"))):
+    for arg in re.findall(r"yk_notice_create\([^,]+,\s*([^)]+)\)", open(path).read()):
+        calls.append((os.path.relpath(path, sys.argv[2]), arg.strip()))
+wrong = [c for c in calls if c[1] != "YK_NOTICE_Y"]
+assert not wrong, f"the notice line elsewhere than YK_NOTICE_Y: {wrong}"
+print(f"yk_notice line: at YK_NOTICE_Y in {len(calls)} app(s)")
+PY
 cc $ACCENT_I $WORDS_I -std=c11 -Wall -Wextra -Werror -O1 -I.. -I../include -Istub -o "$OUT/test_apps" test_apps.c ../yk_apps_logic.c \
   ../yk_ui_logic.c $WORDS_C $ACCENT_C -lm
 "$OUT/test_apps"

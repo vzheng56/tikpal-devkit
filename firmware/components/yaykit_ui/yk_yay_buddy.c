@@ -25,6 +25,9 @@ int yk_yay_buddy_resolve(int buddy) {
     if (buddy == YK_BUDDY_PIP || buddy == YK_BUDDY_MOTE || buddy == YK_BUDDY_DIAL || buddy == YK_BUDDY_BLOOM) return buddy;
     // YK_BUDDY_CURRENT, or one this firmware cannot name: the user's. Wow, Aha and what it does not know read as Pip.
     if (s_buddy_current == YK_BUDDY_CURRENT) s_buddy_current = yk_buddy_from_id(yk_buddy_id(board_pref_buddy()));
+    // The account's own buddy (Yay 0.3) is the main firmware's alone: an extension draws Pip for it (表盘和我的伙伴-开发
+    // 5.3, 「第一版只换主界面」).
+    if (s_buddy_current == YK_BUDDY_OWN) s_buddy_current = YK_BUDDY_PIP;
     return s_buddy_current;
 }
 

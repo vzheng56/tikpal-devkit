@@ -27,6 +27,7 @@
 #include "yk_region_test.h"
 #endif
 #include "yk_sign.h"
+#include "yk_voice_store.h"
 
 static const char *TAG = "yk_account";
 static const char *NS = "yk_acct";
@@ -301,6 +302,7 @@ static const char *fetch_token(bool *unknown) {
     if (res.status == 200) {
         reply = cJSON_Parse(res.body ? res.body : "");
         keep_token(reply);
+        yk_voice_consent_token(reply);  // 语音同意 (tokenAnswer.voiceConsent): said, kept; left out, as it stands
         cJSON_Delete(reply);
         xSemaphoreTake(lock, portMAX_DELAY);
         if (!token[0]) code = "SERVER";
@@ -311,6 +313,21 @@ static const char *fetch_token(bool *unknown) {
     }
     yk_http_free(&res);
     return code;
+}
+
+/** The code a refusal came with (`{"error":"..."}`), as the cloud wrote it, for the log: yk_http_error_code() names only
+ *  the codes it knows (SERVER for the rest). Up to size - 1 characters, any but A-Z, 0-9 and _ as '?'; "-" when none. */
+static void answered_code(const yk_http_response_t *res, char *out, size_t size) {
+    snprintf(out, size, "-");
+    cJSON *json = res->body ? cJSON_Parse(res->body) : NULL;
+    const cJSON *said = cJSON_GetObjectItemCaseSensitive(json, "error");
+    if (cJSON_IsString(said) && *said->valuestring) {
+        size_t n = 0;
+        for (const char *c = said->valuestring; *c && n + 1 < size; c++)
+            out[n++] = (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_' ? *c : '?';
+        out[n] = 0;
+    }
+    cJSON_Delete(json);
 }
 
 /** After an activation that got no answer or a 5xx: whether the cloud bound the device all the same (it could fail
@@ -440,10 +457,16 @@ static const char *activate_now(const char *claim_text) {
         save_binding(true);
     } else {
         code = yk_http_error_code(&res);
+        char answered[40];
+        answered_code(&res, answered, sizeof(answered));
         // A 5xx is the cloud's trouble whatever it names (503 SERVICE_BUSY too), never the claim's: try again.
         if (res.status >= 500 || !strcmp(code, "SERVER")) code = "NETWORK";
+        // 403 APP_NOT_ENABLED (two deployments, 11-23; the contract's YK_INFO_ACCOUNT_ERRORS): the claim and the signature
+        // were right, this side has not opened the app (the mainland before K0). Only a 403: another status with it stays
+        // CLAIM_INVALID, as before.
+        else if (res.status == 403 && !strcmp(code, "APP_NOT_ENABLED")) code = "APP_NOT_ENABLED";
         else if (strcmp(code, "DEVICE_OWNED_BY_OTHER")) code = "CLAIM_INVALID";
-        ESP_LOGW(TAG, "activation refused: HTTP %d %s", res.status, code);
+        ESP_LOGW(TAG, "activation refused: HTTP %d %s (account.error %s)", res.status, answered, code);
         if (res.status >= 500 && bound_anyway()) {
             code = NULL;
             save_binding(true);  // the owner's name and language come with the next hello or /me
@@ -458,6 +481,7 @@ static const char *activate_now(const char *claim_text) {
 void yk_rs_owner_changed(void) __attribute__((weak));
 
 static void owner_changed(void) {
+    yk_voice_consent_forget();  // 语音同意: the owner before's answer is not this one's (the next hello.ok says it)
     if (yk_rs_owner_changed) yk_rs_owner_changed();
 }
 
@@ -471,6 +495,7 @@ static const char *take_region(const char *claim_text) {
     bool changed = false;
     if (!yk_region_store(yk_region_for_claim(claim_text), &changed)) return "NETWORK";
     if (changed) kept_tokens_drop_all();
+    if (changed) yk_voice_consent_forget();  // another side's answer: none here until its hello.ok says
     return NULL;
 }
 #endif
@@ -659,6 +684,7 @@ esp_err_t yk_account_init(const yk_account_config_t *config) {
 #endif
     state = bound && have_key ? YK_ACCOUNT_BOUND : YK_ACCOUNT_UNBOUND;
     if (state == YK_ACCOUNT_BOUND) kept_token_load();
+    if (state == YK_ACCOUNT_BOUND) yk_voice_consent_load();  // 语音同意 as last told (yk_voice_consent.h); unbound: untold
     ESP_LOGI(TAG, "%s", yk_account_state_name());
     return ESP_OK;
 }

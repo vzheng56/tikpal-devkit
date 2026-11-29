@@ -1,9 +1,12 @@
-// The shared notices' words in each of the four languages (yk_notice.h; 两套部署 · 语音单独同意 V3), held to the widths
-// the shared font draws (yay/test/text_width.h, as Yay's own test_words_fit.c and yaykit_app's test_grant.c): one line
-// of 18 px inside the content circle (r 200) at the line's widest row, at yk_notice_create()'s default height (y 360),
-// and at the language buddy's and Face to Face's (y 404, lb_ui.c LINE_Y, tr_ui.c NOTICE_Y). There a line is 195 px wide
-// and today's 「先在 Tikpal App 里添加」 is already wider in English, Japanese and Spanish: a notice added since may be no
-// wider than that one in the same language. test_ui.c checks the eight characters and the rougher 0.5 em widths.
+// The shared notices' words in each of the four languages (yk_notice.h), held to the widths the shared font draws
+// (yay/test/text_width.h, as Yay's own test_words_fit.c and yaykit_app's test_grant.c), and the notice line's height
+// worked out from them (总策划 2026-11-22: the line goes up until one line holds the widest notice, never smaller words
+// nor two lines). The line is 18 px; yk_notice_create() puts its label's top at y - 18 and its line box is the font's
+// own line height, 26 px (YK_NOTICE_LINE_H: Noto Sans SC's ascent 1160 and descent 288 to the 1000 of an em, which
+// LVGL's TinyTTF truncates), not the 1.2 em it was first counted as. Both edges of that box inside the content circle
+// (r 200), at least 8 px to spare on each side of the widest notice: the lowest y that allows is the line's,
+// YK_NOTICE_Y. Every notice, in every language, fits there; one added since that does not fails here, and the line
+// goes up again. test_ui.c checks the eight characters and the rougher 0.5 em widths.
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,42 +26,68 @@ static int checks, failures;
         }                                                                \
     } while (0)
 
-/** The line's width inside the content circle at its widest row: yk_notice_create() puts its 18 px label's top at
- *  y - 18, its line 1.2 em (as test_ui.c counts it). */
-static double room(int y) {
-    const double far = y - YK_SIZE_STATUS + YK_SIZE_STATUS * 1.2 - YK_CY;
-    return 2 * sqrt((double)YK_R_CONTENT * YK_R_CONTENT - far * far);
+#define MARGIN 8  // px to spare on each side of the line's words
+
+/** How wide a row of the content circle is `d` px from its centre: 2 x sqrt(200^2 - d^2) (round-screen spec 2). */
+static double row(double d) {
+    d = fabs(d);
+    return d >= YK_R_CONTENT ? 0 : 2 * sqrt((double)YK_R_CONTENT * YK_R_CONTENT - d * d);
 }
 
-#define EXTENSION_Y 404  // lb_ui.c LINE_Y, tr_ui.c NOTICE_Y
+/** How wide a line at `y` may be: the narrower of its line box's two edges. */
+static double room(int y) {
+    const double top = y - YK_SIZE_STATUS, bottom = top + YK_NOTICE_LINE_H;
+    const double a = row(top - YK_CY), b = row(bottom - YK_CY);
+    return a < b ? a : b;
+}
+
+/** The lowest y (the farthest down the glass) where one line `w` px wide fits with MARGIN on each side; -1: nowhere. */
+static int lowest_y(double w) {
+    int y = -1;
+    for (int at = YK_CY; at < 2 * YK_CY; at++)
+        if (room(at) >= w + 2 * MARGIN) y = at;
+    return y;
+}
 
 int main(void) {
-    const double line = room(360), low = room(EXTENSION_Y);
-    printf("yk_notice words: %.0f px at y 360, %.0f px at y %d\n", line, low, EXTENSION_Y);
-    // The notices before V3 are as they ship: at y 360 not added's Spanish 「Primero agrégame en la app Tikpal」 is
-    // already 310 px, listed (held); at y 404 not added is the widest. One added since fits at y 360 and is no wider
-    // than not added at y 404.
-    int held = 0;
+    // The line box as LVGL makes it, and where yk_notice.h says it is.
+    CHECK(YK_NOTICE_LINE_H == YK_SIZE_STATUS * (1160 + 288) / 1000);
+    CHECK(YK_NOTICE_TOP == YK_NOTICE_Y - YK_SIZE_STATUS && YK_NOTICE_BOTTOM == YK_NOTICE_TOP + YK_NOTICE_LINE_H);
+    // The widest notice in any of the four languages, and the lowest y that holds it.
+    double widest = 0;
+    char widest_is[96] = "";
     YK_EACH_LANG(en) {
-        const double not_added = text_width(yk_notice_text(YK_NOTICE_NOT_ADDED, en), YK_SIZE_STATUS);
         for (int k = 0; k < YK_NOTICE_COUNT; k++) {
             const char *text = yk_notice_text((yk_notice_t)k, en);
             if (!text) continue;
             const double w = text_width(text, YK_SIZE_STATUS);
-            if (w > line && k < YK_NOTICE_VOICE_CONSENT) {  // as it ships: listed, not this one's to change
-                held++;
-                printf("  held: notice %d in %s %.0f px of %.0f at y 360\n", k, YK_EACH_LANG_NAME(), w, line);
-            } else {
-                CHECK(w <= line);
-            }
-            if (k >= YK_NOTICE_VOICE_CONSENT) {
-                CHECK(w <= low || w <= not_added);
-                printf("  notice %d in %s: %.0f px (y %d: %.0f; not added there: %.0f)\n", k, YK_EACH_LANG_NAME(), w,
-                       EXTENSION_Y, low, not_added);
+            if (w > widest) {
+                widest = w;
+                snprintf(widest_is, sizeof(widest_is), "notice %d in %s", k, YK_EACH_LANG_NAME());
             }
         }
     }
-    CHECK(held <= 1);  // not added in Spanish, no more
+    const int lowest = lowest_y(widest);
+    const double line = room(YK_NOTICE_Y);
+    printf("yk_notice words: the widest %.0f px (%s) fits down to y %d; the line at y %d (box %d..%d): %.0f px\n",
+           widest, widest_is, lowest, YK_NOTICE_Y, YK_NOTICE_TOP, YK_NOTICE_BOTTOM, line);
+    CHECK(lowest > 0 && YK_NOTICE_Y <= lowest);  // no lower than the widest allows
+    // 2026-11-22: Spanish 「Primero agrégame en la app Tikpal」 (not added), 310 px: y 340. Narrower words since leave
+    // the line where it is (the extensions are laid out around it) and say so.
+    if (YK_NOTICE_Y < lowest) printf("  the line could go down to y %d\n", lowest);
+    // Every notice, in every language, there: one line, both edges inside, MARGIN to spare each side.
+    YK_EACH_LANG(en) {
+        printf("  %-7s", YK_EACH_LANG_NAME());
+        for (int k = 0; k < YK_NOTICE_COUNT; k++) {
+            const char *text = yk_notice_text((yk_notice_t)k, en);
+            if (!text) continue;
+            const double w = text_width(text, YK_SIZE_STATUS);
+            CHECK(text[0] && w + 2 * MARGIN <= line);
+            if (w + 2 * MARGIN > line) printf("\n  notice %d too wide at y %d: %.0f px of %.0f\n", k, YK_NOTICE_Y, w, line);
+            printf(" %d:%.0f", k, w);
+        }
+        printf("\n");
+    }
     // 两套部署 · 语音单独同意 V3: yaykit.notice.voiceConsent, the table's own words in the four languages.
     YK_EACH_LANG(en) CHECK(yk_notice_text(YK_NOTICE_VOICE_CONSENT, en) && yk_notice_text(YK_NOTICE_VOICE_CONSENT, en)[0]);
     printf("yk_notice words: %d checks, %d failures\n", checks, failures);

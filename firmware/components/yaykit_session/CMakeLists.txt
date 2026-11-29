@@ -9,5 +9,5 @@ idf_component_register(SRCS "yaykit_session.c" "yk_proto.c" "yk_conn_timing.c" "
     INCLUDE_DIRS "include" "."
     PRIV_INCLUDE_DIRS "../yaykit_cloud"
     REQUIRES json esp_common
-    PRIV_REQUIRES espressif__esp_websocket_client esp-tls mbedtls console esp_timer esp_netif esp_event tcp_transport
+    PRIV_REQUIRES esp_websocket_client esp-tls mbedtls console esp_timer esp_netif esp_event tcp_transport
                   esp_hw_support soc yaykit_cloud)

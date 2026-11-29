@@ -65,8 +65,23 @@ extern "C" {
  *  kit: one level for both. An app built against 6 asks minYay 0.1.21 at least (the kit's own Yay). Built against 5, an app keeps what it
  *  had. With the same kit, an extension's objects get LV_EVENT_CLICKED only for a tap (F-1018: yk_ui_taps_strict),
  *  unless yk_app_config_t.loose_taps: the rule is in the app's own image, so built against 5 it keeps LVGL's. And
- *  yk_app_config_t.double_tap_ring, off unless the app turns it on: a double tap on the screen opens the app ring. */
-#define YK_API_LEVEL 6
+ *  yk_app_config_t.double_tap_ring, off unless the app turns it on: a double tap on the screen opens the app ring.
+ *  7 (两套部署, kit 1.13 with Yay 0.3; the firmware's step 4 plan 3.1): built with yaykit_cloud's CONFIG_YK_REGIONS on,
+ *  its default from this level (kit 1.12, Yay 0.2.0, is still 6, the switch off). An app built against 7 knows the
+ *  device's region: it reads `rg` and that side's binding, and on a mainland device reaches the mainland's device API
+ *  and voice session (yk_cloud_origin(), yk_session_url()). The region is the app's to read (yk_region.h:
+ *  yk_region_current(), yk_region_name(), yk_region_row() …), never to change.
+ *  Kit 1.12 already had, at 6 and with the switch off: yk_region.h, yk_session_url(), yk_talk_not_added() and
+ *  YK_TALK_ERR_NOT_ADDED, and a refusal's voice consent for a stream, a 问字 and a talk (yk_cloud_consent_t,
+ *  yk_cloud_stream_consent(), yk_cloud_hanzi_consent(), YK_TALK_VOICE_CONSENT, YK_NOTICE_VOICE_CONSENT). Added with 7,
+ *  additions only: the same for 识别 and the files (yk_cloud_asr_consent(), yk_cloud_file_register_consent(),
+ *  yk_cloud_file_complete_consent(), yk_cloud_file_transcribe_consent()); yk_voice_consent.h; YK_NOTICE_Y. Level 7
+ *  means the switch on, so the two go together: pnpm firmware:pack (firmware-package.ts regionLevelProblem) and the
+ *  kit check refuse an extension whose app.json says 7 or more built without it, or one built with it saying less (the
+ *  mainland's store lists an extension from apiLevel 7 only: deployments.ts catalogFloor). Built against 6 or less, an
+ *  app keeps what it had on a device overseas; on a mainland device it reads no binding (「先在 Tikpal App 里添加」)
+ *  and clears none (the step 4 plan 4). Yay reads no apiLevel. */
+#define YK_API_LEVEL 7
 
 #define YK_APP_HOME_SLUG "yay"
 

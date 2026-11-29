@@ -19,7 +19,7 @@ extern "C" {
 
 #define YK_FIGURE_FORMAT 1          // PACK_FORMAT: a higher one is refused
 #define YK_FIGURE_HEADER 2048       // PACK_HEADER_BYTES: the fixed part and both tables
-#define YK_FIGURE_MAX_BYTES 643072  // BUDDY_PACK_MAX_BYTES (packages/contracts/src/device.ts)
+#define YK_FIGURE_MAX_BYTES 651264  // YK_BUDDY_PACK_MAX: a slot's (OWN_BUDDY_PACK_MAX_BYTES, device.ts; Yay 0.3)
 #define YK_FIGURE_NAME 16           // a figure's, a theme's and a pose's name, with its terminator
 
 typedef enum { YK_FIGURE_EYE = 0, YK_FIGURE_MOUTH = 1 } yk_figure_kind_t;

@@ -74,30 +74,42 @@ assert "s_stop ? yk_api_stream_complete_stoppable_ms(end->duration_ms) : ms, s_s
 # each of the three calls forgets the one before's first.
 assert "*code = yk_api_stream_code(res->status, res->body);\n        s_consent = yk_api_error_consent(res->body);" in call, \
     "the refusal's consent is not read beside its code"
-assert src.count("s_consent = yk_api_error_consent(") == 1 and src.count("s_consent = ") == 4, "consent set elsewhere"
+assert src.count("s_consent = yk_api_error_consent(") == 1 and src.count("s_consent = ") == 5, "consent set elsewhere"
+# 两套部署 · 语音同意, 设备从源头不发: held back here (voice_held: VOICE, OPERATION_NOT_ALLOWED) before a token or a byte.
+held = re.search(r"static bool voice_held\(.*?\n\}\n", src, re.S).group(0)
+assert "yk_voice_consent_denied()" in held and "s_consent = YK_CLOUD_CONSENT_VOICE;" in held
+assert '*code = "OPERATION_NOT_ALLOWED";' in held
+# ... asked again first by a fresh token when it is time to (总策划 11-23), the kept connection closed before it and a
+# stopped step asking nothing
+assert held.index("yk_voice_consent_recheck_due()") < held.index("if (stopped()) return false;") \
+    < held.index("yk_cloud_stream_close();") < held.index("yk_voice_consent_held()"), "asked again on the kept connection"
 for fn in ("yk_cloud_stream_register(", "yk_cloud_stream_chunk(", "yk_cloud_stream_complete("):
     body = src[src.index("esp_err_t " + fn):]
     body = body[:body.index("\n}\n")]
     assert body.index("s_consent = YK_CLOUD_CONSENT_NONE;") < body.index("*code = "), fn + " keeps the call before's consent"
+    assert body.index("if (voice_held(code)) return ESP_FAIL;") < body.index("call("), fn + " asks before it is held back"
 print("yk_stream: stops before the connection, between pieces and while awaiting the answer; as 0.4.0 without one")
 print("yk_stream: a refusal's consent read beside its code, forgotten at each call")
 PY
   # /me and the kept owner: yaykit_cloud.c itself, against test/stub (Yay's check leaves the language alone); 问字's
-  # refusal held for want of voice consent (V5 of 两套部署 · 语音单独同意: yk_cloud_hanzi_consent) also against
-  # fixtures/deployments.json's voiceConsentHttp (a kit has none: left out, said so)
+  # refusal held for want of voice consent (V5 of 两套部署 · 语音单独同意: yk_cloud_hanzi_consent), and 识别's and the
+  # files' (开发包 1.13: yk_cloud_asr_consent, yk_cloud_file_register_consent, yk_cloud_file_complete_consent,
+  # yk_cloud_file_transcribe_consent) also against fixtures/deployments.json's voiceConsentHttp (a kit has none: left
+  # out, said so)
   OUT=$(mktemp -d)
   cc -std=c11 -Wall -Wextra -Werror -O1 -I stub -I ../include -I .. -I "$CJSON" -o "$OUT/test_me" test_me.c ../yaykit_cloud.c \
-    ../yk_api.c ../yk_sse.c ../yk_locale.c ../yk_codec.c ../yk_region.c "$CJSON/cJSON.c"
+    ../yk_api.c ../yk_sse.c ../yk_locale.c ../yk_codec.c ../yk_region.c fake_voice.c "$CJSON/cJSON.c"
   "$OUT/test_me" ${CONSENT_FIXTURE:+"$CONSENT_FIXTURE"}
   cc -std=c11 -Wall -Wextra -Werror -O1 -DCONFIG_YK_CLOUD_HTTP_BUFFER_MIN=4100 -I stub -I ../include -I .. -I "$CJSON" \
     -o "$OUT/test_me" test_me.c ../yaykit_cloud.c ../yk_api.c ../yk_sse.c ../yk_locale.c ../yk_codec.c ../yk_region.c \
-    "$CJSON/cJSON.c"
+    fake_voice.c "$CJSON/cJSON.c"
   "$OUT/test_me" ${CONSENT_FIXTURE:+"$CONSENT_FIXTURE"}
   rm -rf "$OUT"
   # Activation and its fallback (a token by the device key after no answer or a 5xx): yaykit_account.c itself,
-  # against test/stub, as a development build (`account drop`), with the Kconfig's origin. CONFIG_YK_REGIONS off
-  # (every firmware today: the request byte for byte as before, nothing of the regions in NVS, an extension built so on a
-  # device bound in cn) and on (附录 C 2.6 on each side); both with the contract's claims (fixtures/deployments.json).
+  # against test/stub, as a development build (`account drop`), with the Kconfig's origin. CONFIG_YK_REGIONS off by name
+  # (=0; every firmware before YK_API_LEVEL 7: the request byte for byte as before, nothing of the regions in NVS, an
+  # extension built so on a device bound in cn) and on (附录 C 2.6 on each side, the default since level 7); both with
+  # the contract's claims (fixtures/deployments.json).
   ORIGIN=$(sed -n '/^config YK_CLOUD_ORIGIN$/,/^config /s/^ *default "\(.*\)"$/\1/p' ../Kconfig)
   [ -n "$ORIGIN" ] || { echo "CONFIG_YK_CLOUD_ORIGIN's default not found in ../Kconfig" >&2; exit 1; }
   FIXTURE="$(cd ../../../../.. && pwd)/packages/contracts/fixtures/deployments.json"
@@ -105,9 +117,9 @@ PY
   OUT=$(mktemp -d)
   for regions in 0 1; do
     flags=(-DCONFIG_YAY_DEV=1 -DCONFIG_YK_CLOUD_ORIGIN="\"$ORIGIN\"")
-    [ $regions = 1 ] && flags+=(-DCONFIG_YK_REGIONS=1)
+    flags+=(-DCONFIG_YK_REGIONS=$regions)
     cc -std=c11 -Wall -Wextra -Werror -O1 "${flags[@]}" -I stub -I ../include -I .. -I "$CJSON" \
-      -o "$OUT/test_account" test_account.c ../yaykit_account.c ../yk_codec.c ../yk_locale.c "$CJSON/cJSON.c"
+      -o "$OUT/test_account" test_account.c ../yaykit_account.c ../yk_codec.c ../yk_locale.c ../yk_voice.c "$CJSON/cJSON.c"
     "$OUT/test_account" ${FIXTURE:+"$FIXTURE"}
   done
   rm -rf "$OUT"
@@ -122,37 +134,39 @@ PY
   "$OUT/test_http"
   rm -rf "$OUT"
   # The device's region (两套部署) and its two addresses, yk_cloud_origin() and yaykit_session's yk_session_url():
-  # yk_region.c itself, on test/stub, with the Kconfig's origin. CONFIG_YK_REGIONS off (every firmware today: global
-  # whatever NVS holds, nothing read), on, and on with a development build's own origin; each also as a development build
-  # (CONFIG_YAY_DEV), whose test deployments for a row (yk_region_test.h) only the one with the regions has.
+  # yk_region.c itself, on test/stub, with the Kconfig's origin. CONFIG_YK_REGIONS off by name (=0; every firmware before
+  # YK_API_LEVEL 7: global whatever NVS holds, nothing read), on (the default since), and on with a development build's
+  # own origin; each also as a development build (CONFIG_YAY_DEV), whose test deployments for a row (yk_region_test.h)
+  # only the one with the regions has.
   SESSION=../../yaykit_session
   OUT=$(mktemp -d)
   for build in off on own dev-off dev dev-own; do
-    flags=()
+    flags=(-DCONFIG_YK_REGIONS=0)
     origin=$ORIGIN
     case $build in
       on) flags=(-DCONFIG_YK_REGIONS=1) ;;
       own) flags=(-DCONFIG_YK_REGIONS=1 -DTEST_OWN_ORIGIN=1) origin=https://device.test ;;
-      dev-off) flags=(-DCONFIG_YAY_DEV=1) ;;
+      dev-off) flags=(-DCONFIG_YAY_DEV=1 -DCONFIG_YK_REGIONS=0) ;;
       dev) flags=(-DCONFIG_YAY_DEV=1 -DCONFIG_YK_REGIONS=1) ;;
       dev-own) flags=(-DCONFIG_YAY_DEV=1 -DCONFIG_YK_REGIONS=1 -DTEST_OWN_ORIGIN=1) origin=https://device.test ;;
     esac
-    cc -std=c11 -Wall -Wextra -Werror -O1 ${flags[@]+"${flags[@]}"} -DCONFIG_YK_CLOUD_ORIGIN="\"$origin\"" -I stub \
+    cc -std=c11 -Wall -Wextra -Werror -O1 "${flags[@]}" -DCONFIG_YK_CLOUD_ORIGIN="\"$origin\"" -I stub \
       -I ../include -I .. -I "$SESSION/include" -I "$SESSION" -I "$CJSON" -o "$OUT/test_region" test_region.c \
       "$SESSION/yk_session_url.c"
     "$OUT/test_region"
   done
   # ... and a build without both settings has none of the test deployments' code, not only none of its use: no
   # yk_region_test_* in yk_region.c's, yaykit_account.c's or yk_session_url.c's object (the one with both has them).
-  for build in "" "-DCONFIG_YAY_DEV=1" "-DCONFIG_YK_REGIONS=1" "-DCONFIG_YAY_DEV=1 -DCONFIG_YK_REGIONS=1"; do
+  for build in "-DCONFIG_YK_REGIONS=0" "-DCONFIG_YAY_DEV=1 -DCONFIG_YK_REGIONS=0" "-DCONFIG_YK_REGIONS=1" \
+    "-DCONFIG_YAY_DEV=1 -DCONFIG_YK_REGIONS=1"; do
     for src in ../yk_region.c ../yaykit_account.c "$SESSION/yk_session_url.c"; do
       # shellcheck disable=SC2086 # the build's settings, as words
       cc -std=c11 -Wall -Wextra -Werror -O1 $build -DCONFIG_YK_CLOUD_ORIGIN="\"$ORIGIN\"" -I stub -I ../include -I .. \
         -I "$SESSION/include" -I "$SESSION" -I "$CJSON" -c -o "$OUT/obj.o" "$src"
       has=$(nm "$OUT/obj.o" | grep -c 'yk_region_test_' || true)
       case "$build" in
-        *DEV*REGIONS*) [ "$has" -gt 0 ] || { echo "$src ($build): no yk_region_test_* where it should be" >&2; exit 1; } ;;
-        *) [ "$has" = 0 ] || { echo "$src (${build:-release, no regions}): yk_region_test_* built in" >&2; exit 1; } ;;
+        *DEV*REGIONS=1*) [ "$has" -gt 0 ] || { echo "$src ($build): no yk_region_test_* where it should be" >&2; exit 1; } ;;
+        *) [ "$has" = 0 ] || { echo "$src ($build): yk_region_test_* built in" >&2; exit 1; } ;;
       esac
     done
   done

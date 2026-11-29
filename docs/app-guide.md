@@ -293,7 +293,7 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 | `yaykit_ui` | 主题、边缘环、伙伴、字幕、提示、进出、截图 | `yk_round.h`、`yk_rim_*`、`yk_yay_*`（`yk_yay_buddy` 指定伙伴）、`yk_caption_*`、`yk_notice_*`、`yk_hint_*`、`yk_ui_buddy_name`、`yk_ui_register_snapshot` |
 | `yaykit_link` | 设备 ID、USB 控制台、`yk cmd`；不配对的蓝牙口（1.11 起，要申请，暂未开放） | `yk_link_init`、`yk_link_register_console`、`yk_link_device_id`；`yk_link_keep_start_unpaired`、`yk_link_keep_send`、`yk_link_unpaired_key_state`、`yk_link_unpaired_refresh`、`yk_link_keep_mark` |
 | `yaykit_wifi` | 用已有的 Wi-Fi | `yk_wifi_start`、`yk_wifi_wait_connected` |
-| `yaykit_cloud` | 账号、令牌、设备公共 API | `yk_account_init`、`yk_cloud_me`、`yk_cloud_has`、`yk_cloud_asr`、`yk_cloud_chat`、`yk_cloud_tts`、`yk_cloud_data_*` |
+| `yaykit_cloud` | 账号、令牌、设备公共 API；1.13 起按设备的地区连（地址别写死） | `yk_account_init`、`yk_cloud_me`、`yk_cloud_has`、`yk_cloud_asr`、`yk_cloud_chat`、`yk_cloud_tts`、`yk_cloud_data_*`、`yk_region_current`、`yk_region_name` |
 | `yaykit_talk` | 语音对话：`voice.session` 目前只给 Tikpal 自己的应用，开发包的对话能力在设计中，先别用 | — |
 | `yaykit_audio` | 录音，16 kHz，降噪、人声检测 | `yk_audio_init`、`yk_audio_start`、`yk_audio_rec_*` |
 | `yaykit_speak` | 放音、Opus、音效混音 | `yk_speak_init`、`yk_speak_opus`、`yk_sfx_play_*`、`yk_speak_chime`、`yk_speak_cue_pcm` |
@@ -307,6 +307,12 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 - 调之前先 `yk_cloud_has("<能力>")`；时长、字数、语言这些限额从 `/me.capabilities` 读，不写死。
 - 提示词和模型不写在固件里：用服务端的模板名或场景接口。
 - 解析返回时忽略不认识的字段和事件（接口只做加法）。
+- **语音识别、传录音、文件转写被拒，可能是用户还没同意用语音**（开发包 1.13 起）：国内的账号没同意时，`yk_cloud_asr()`、`yk_cloud_file_transcribe()`，还有传录音（`kind` 是 `"recording"`）的 `yk_cloud_file_register()`、`yk_cloud_file_complete()` 回 `OPERATION_NOT_ALLOWED`，跟以前一样；紧接着调对应的 `yk_cloud_asr_consent()`、`yk_cloud_file_transcribe_consent()`、`yk_cloud_file_register_consent()`、`yk_cloud_file_complete_consent()`，是 `YK_CLOUD_CONSENT_VOICE` 就出共享提示 `YK_NOTICE_VOICE_CONSENT`（「先在 App 里同意用语音」），别马上重试：识别等用户下次再说时照常调，录音留在卡上、过一会儿再传。别的情况都是 `YK_CLOUD_CONSENT_NONE`；海外从来不这样拒，读出来总是 `NONE`。不读它的应用照旧当「不允许」处理。
+- **设备自己知道同没同意语音**（开发包 1.13 起，接口级别 7，头文件 `yk_voice_consent.h`，只能读）：
+  - `yk_voice_consent()` 回三种：`YK_VOICE_CONSENT_UNTOLD`（没被告知：海外从来都是这个，照常调，服务端会挡）、`YK_VOICE_CONSENT_ALLOWED`、`YK_VOICE_CONSENT_DENIED`；`yk_voice_consent_denied()` 就是最后那一种。两个都只读内存，哪个任务都能调，不联网。
+  - 是 DENIED 时，上面那几个带声音的调用不会把声音发出去：组件先拿一次新令牌问服务端（同一个请求最多一次，两次至少隔 10 秒），还是没同意就在本机回 `OPERATION_NOT_ALLOWED`，`*_consent()` 是 `YK_CLOUD_CONSENT_VOICE`，跟服务端拒的一样处理。
+  - 别拿 `yk_voice_consent_denied()` 代替调用（看到 DENIED 就不调）：用户在 App 里点了同意以后，正是这次调用里换的新令牌让设备知道；不调就一直放不开。照常调、照常读 `*_consent()` 就行；这两个读函数用来显示状态、写日志。录音照样存在卡上，等同意了再传。
+  - 这个值由系统记，应用改不了，审核也不收改它的代码。
 - 你的应用要哪些能力，在开发者平台这个应用的「能力和权限」页申请：花用户点数的（AI 对话、语音识别、语音合成……）、麦克风这类要人工批，我们通常 1 个工作日内回；读共享文件夹的几项（开发包 1.10 起）申请后是「待定」，交审时由 AI 审核批（[app-json.md](app-json.md#共享文件夹-permissionsfolders)），不用等着就能写；别的建应用时就开通。要加能力也在那一页申请。
 
 ## 8. 内存
@@ -323,9 +329,9 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 
 ## 9. 兼容和版本
 
-- **`YK_API_LEVEL`**（`yaykit_app.h`）：公共组件给应用的接口版本，只增不改。开发包 1.0 到 1.8 都是 3；1.9 起是 4：应用能亮自己的应用码（[voice-code.md](voice-code.md)），从顶边往下拉归系统的下拉，应用环只放应用。按 3 编的应用不重编照旧跑。1.10 起是 5：`yk_yay` 画用户选的伙伴，能用 `yk_yay_buddy()` 指定；`yaykit_tf` 能读四个共享文件夹（`yk_folder.h`，第 3 节「存储卡和共享文件夹」）。1.11 起是 6：不配对的蓝牙口、振动。1.10 没有单独发，5 和 6 都随 1.11 给。按 4 编的应用不重编照旧跑，画的是 Pip。
+- **`YK_API_LEVEL`**（`yaykit_app.h`）：公共组件给应用的接口版本，只增不改。开发包 1.0 到 1.8 都是 3；1.9 起是 4：应用能亮自己的应用码（[voice-code.md](voice-code.md)），从顶边往下拉归系统的下拉，应用环只放应用。按 3 编的应用不重编照旧跑。1.10 起是 5：`yk_yay` 画用户选的伙伴，能用 `yk_yay_buddy()` 指定；`yaykit_tf` 能读四个共享文件夹（`yk_folder.h`，第 3 节「存储卡和共享文件夹」）。1.11 起是 6：不配对的蓝牙口、振动。1.10 没有单独发，5 和 6 都随 1.11 给。按 4 编的应用不重编照旧跑，画的是 Pip。1.12 还是 6。1.13 起是 7：按设备的地区连云（中国大陆的设备连国内的服务），`yaykit_cloud` 的 `CONFIG_YK_REGIONS` 开发包替你开着；跟它一起加的接口见更新记录 1.13。按 6 编的应用在海外的设备上不重编照旧跑。
 - **`app.json` 的 `minYay`**：你的应用要求的最低 Tikpal 主固件版本，至少是开发包对应的那一版（`./kit version` 的 `yay`，`./kit check` 会核）。主固件比它旧的 Tikpal Voice，新装拿到的是你的上一版（它的 `minYay` 够得上的那一版），已经装着的照常用、不推新版；一版都够不上，就不给它列出你的应用。
-- **`apiLevel`**：写开发包的 `apiLevel`。
+- **`apiLevel`**：写开发包的 `apiLevel`。1.13 起 7 就是开着 `CONFIG_YK_REGIONS` 编的：开关和 `apiLevel` 对不上（开着却写 6 以下，或者写 7 却关着），`./kit check` 不过，发布打包也不收。
 - 开发包每次 Tikpal 主固件发版出一版。换开发包版本（`./kit update`）以后重编、重新自测，再提交。
 - 你的 `main/main.c` 是建应用时从模板抄的，换开发包版本不会跟着变：模板改了哪里，下面的更新记录会写，要用就自己照着改。
 
@@ -333,7 +339,47 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 
 只记组件（`firmware/`）的变化和换版本要做的事；别的文档和工具的改动看开发包仓库的提交。
 
-**1.11**（还没发；组件换成 Tikpal 主固件 0.1.22 的那份，含 0.1.18 到 0.1.22 里组件的改动。1.10 没有单独发，它的改动都在这一版里：文档里写「开发包 1.10 起」的，用 1.11 编就有）：
+**1.13**（11-29 随 Tikpal 主固件 0.3.1 发；接口级别 7。1.12 随 Tikpal 主固件 0.2.0 发，接口级别还是 6，`CONFIG_YK_REGIONS` 关着）：
+
+- **换过来要改 `app.json`**：`apiLevel` 写 7，`minYay` 至少写 `"0.3.1"`（`./kit version` 的 `yay`）。没改的 `./kit check` 不过。
+- **用 1.13 编的版本只给主固件 0.3.1 及以上的 Tikpal Voice**：主固件还没升上来的，新装拿到的是你的上一版，已经装着的照常用、不推新版，等主固件升上来再更新；只用 1.13 编过的新应用，这些设备先看不到。
+- **AI 用的两个技能跟着开发包换**：应用里的 `.claude/skills/tikpal-app`、`.claude/skills/tikpal-review` 是开发包的那份。以前 `./kit update` 不动它们，自审技能可能还是很早那版；从 1.12 或更早换过来，换完第一次 `./kit build`（`devkit/` 换了还没提交时）把这两个换成 1.13 的那份，会说一句，跟 `devkit` 一起提交。1.13 起 `./kit update` 换版本时就换。已经提交的仓库里编译不动它们（应用仓库的 Check、审核重编都一样）。
+- **按设备的地区连云，重编就有**（接口级别 7）：Tikpal Voice 以后分两边，中国大陆的设备连国内的服务，别的地方照旧。设备自己知道属于哪边，`yaykit_cloud` 按它选地址，应用的代码一般不用改。
+  - `CONFIG_YK_REGIONS` 开发包替你开着（`yaykit_cloud` 的默认），别在 `sdkconfig.defaults` 里关。`apiLevel` 7 就是开着它编的，对不上 `./kit check` 不过。
+  - 从 1.12 或更早换过来：`build-release/sdkconfig` 是换开发包以前生成的，里面的开关还是关着的，`./kit check` 会说。删掉它，重新 `./kit build --release`（`build/sdkconfig` 也一样）。
+  - 地址别写死：设备接口用 `yk_cloud_origin()`，函数没变，给的是这台设备那一边的。
+  - 看设备在哪一边（`yk_region.h`，只读，改不了地区；1.12 已带上，那时开关关着，读出来总是 `"global"`）：`yk_region_current()`、`yk_region_name()`（`"global"` 或 `"cn"`）、`yk_region_count()`、`yk_region_row()`、`yk_region_find()`、`yk_region_for_claim()`，`YK_REGION_GLOBAL`、`yk_region_row_t`。`yk_regions_gen.h` 是合同生成的表，别直接读，用上面这些。
+  - 没重编的（1.12 及以前编的，接口级别 6 及以下）：海外的设备上一点不变。中国大陆的设备上读不到绑定：用了账号或云的，系统下拉的「手机」那一行显示「还没添加」，联网的功能用不了；不会清掉设备的账号。国内的应用市场只列 `apiLevel` 7 及以上的版本。
+- **识别、传录音、文件转写被拒时能读出「没同意用语音」**（接口级别 7）：`yk_cloud_asr_consent()`、`yk_cloud_file_register_consent()`、`yk_cloud_file_complete_consent()`、`yk_cloud_file_transcribe_consent()`（`yaykit_cloud.h`），读出来是 `yk_cloud_types.h` 的 `yk_cloud_consent_t`（`YK_CLOUD_CONSENT_NONE`、`YK_CLOUD_CONSENT_VOICE`），是 `VOICE` 就出共享提示 `YK_NOTICE_VOICE_CONSENT`。怎么用见第 7 节「云能力的规矩」。不读它的应用照旧当「不允许」。`yk_cloud_consent_t`、`yk_cloud_stream_consent()`（`yk_cloud_stream.h`）、`yk_cloud_hanzi_consent()`（作业伙伴问字用的）和这种共享提示 1.12 已带上；用 1.12 编的只连海外，读出来总是 `NONE`。
+- **设备自己知道同没同意语音**（接口级别 7，新头文件 `yk_voice_consent.h`，只能读）：`yk_voice_consent()`、`yk_voice_consent_denied()`；没同意时识别、传录音、文件转写不把声音发出去，在本机就回 `OPERATION_NOT_ALLOWED`，读法跟服务端拒的一样。怎么用见第 7 节「云能力的规矩」。
+- **共享提示那一行挪到 y 340，重编就有**：新加 `YK_NOTICE_Y`（340）、`YK_NOTICE_LINE_H`、`YK_NOTICE_TOP`、`YK_NOTICE_BOTTOM`；`yk_notice_create()` 的 `y` 传 0 也是 340（以前是 360）。最宽的提示四种语言都能一行放下。y 322–348 这一段别放自己的东西；字幕、翻译跟它重了，出提示时把它们淡出。
+- **只给 Tikpal 自己应用、系统用的**（`yaykit_session`、`yaykit_talk` 开发包还是先别用，这里只记一句；下面这些 1.12 的组件里已经有，开关开着、设备在国内才用得上）：`yk_session_url()`（这台设备那一边的正式会话，`YK_SESSION_URL` 以后别用）、`yk_session_follow_region()`；`YK_TALK_ERR_NOT_ADDED`、`yk_talk_not_added()`（设备没添加时不开会话，显示「先在 Tikpal App 里添加」）；`YK_TALK_VOICE_CONSENT`、`yk_tsm_input_t.consent`；`yaykit_recstore` 的 `yk_rs_consent_retry()`、`yk_rs_status_t.consent`。`yaykit_account.h` 的 `yk_account_binding_stored()` 只有系统用，应用调了审核不过（第 3 节「账号、令牌」那一行）。
+- **应用仓库自己的 GitHub 检查先腾磁盘，换不换开发包都要改**：GitHub 的机器 11-24 起换的新镜像（ubuntu-26.04 20261116.202）拉完 ESP-IDF 的容器只剩约 1 GB，`.github/workflows/check.yml`（Check）编到一半磁盘满，日志也留不下。1.13 起 `./kit new` 建的仓库已经带上这一步。已有的仓库 `./kit update` 不会动 `.github/`，照下面在 `check.yml` 里改两处，提交推上去就行；编出来的镜像不变，`--ci-sha` 照旧用：
+  ```yaml
+      container:
+        image: espressif/idf:v5.5.5
+        options: -v /usr/local/lib/android:/host-free/android -v /usr/local/.ghcup:/host-free/ghcup -v /opt/ghc:/host-free/ghc -v /usr/share/dotnet:/host-free/dotnet
+      timeout-minutes: 40
+      steps:
+        - name: Disk space (empty the host directories this check never uses)
+          run: |
+            df -h /
+            rm -rf /host-free/android/* /host-free/ghcup/* /host-free/ghc/* /host-free/dotnet/*
+            df -h /
+  ```
+  `container:` 那三行换掉原来的 `container: espressif/idf:v5.5.5`；`Disk space` 这一步放在 `steps:` 下面第一个。没改过 `check.yml` 的，也可以直接拿开发包的 `app/github/workflows/check.yml` 整份盖过去。这一步把这个检查用不到的安卓、Haskell、.NET 目录挂进容器清空，能腾出 20 GB 左右。
+
+**1.12**（11-23 随 Tikpal 主固件 0.2.0 发；接口级别还是 6，`CONFIG_YK_REGIONS` 关着）：
+
+- **换过来要改 `app.json`**：`minYay` 至少写 `"0.2.0"`（`./kit version` 的 `yay`），`apiLevel` 照旧写 6。没改的 `./kit check` 不过，会告诉你该写多少。用 1.11 及更早编的应用不重编照旧能用。
+- **用 1.12 编的版本只给主固件 0.2.0 及以上的 Tikpal Voice**：主固件还没升上来的，新装拿到的是你的上一版，已经装着的照常用、不推新版，等主固件升上来再更新；只用 1.12 编过的新应用，这些设备先看不到。
+- **语音会话的地址**：自己连语音会话的应用用 `yk_session_url()` 取地址；`YK_SESSION_URL` 还留着，旧代码照旧能编，以后会跟着设备所在的地区变。
+- **系统面板的行尾图标**：`yk_sheet` 的一行可以在右端画 Wi-Fi、电量、对勾三种图标，各语言一样，不占闪存。
+- **上传可以中途停**：`yk_cloud_stream_set_stop()` 让一次上传在连接前、每 4 KB 之间、等回答时都能停下；上传还可以带上录音方式、是否离线录的、文件大小和波形。不设就跟以前一样。
+- **语音同意的提示**：账号还没同意用语音时，按住说话显示「先在 App 里同意用语音」。用 `yaykit_talk` 的应用不用改；只在要单独同意语音的地区出现，现在还不会出现。
+- **管绑定的账号函数只给主固件用**：`yk_account_command()`、`yk_account_recover()`、`yk_account_release*()` 等加设备、解绑用的函数，应用调了审核不过；要知道加没加，用 `yk_account_state()`。审核规则新增 F-11 局域网网页（`docs/review-rules.md`）。
+
+**1.11**（11-20 随 Tikpal 主固件 0.1.22 发；组件换成 Tikpal 主固件 0.1.22 的那份，含 0.1.18 到 0.1.22 里组件的改动。1.10 没有单独发，它的改动都在这一版里：文档里写「开发包 1.10 起」的，用 1.11 编就有）：
 
 - **换过来要改 `app.json`**：`apiLevel` 写 6，`minYay` 至少写 `"0.1.22"`（`./kit version` 的 `yay`）。没改的 `./kit check` 不过，会告诉你该写多少。`YK_API_LEVEL` 是 6：1.10 的 5（伙伴、存储卡和共享文件夹）和 1.11 的 6（不配对的蓝牙口、振动 `yaykit_haptic`，权限 `vibration`）一起给，写了 `bluetooth_unpaired` 的应用 `apiLevel` 不到 6，`./kit check` 也不过。按 4 编的应用不重编照旧跑。
 - **用 1.11 编的版本只给主固件 0.1.22 及以上的 Tikpal Voice**：主固件还没升上来的，新装拿到的是你的上一版（它的 `minYay` 够得上的那一版），已经装着的照常用、不推新版，等主固件升上来再更新。一版都够不上的（只用 1.11 编过的新应用），那几台先看不到它。

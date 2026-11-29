@@ -79,16 +79,53 @@ static const yk_proto_saver_t *saver_of(const cJSON *v, yk_proto_saver_t *out) {
 }
 
 /** A buddy object (prefs.buddy, action.done's) as the firmware holds it; NULL when there is none. */
+/** prefs.face, action.done's face (Yay 0.3). */
+static const yk_proto_face_t *face_of(const cJSON *v, yk_proto_face_t *out) {
+    if (!v) return NULL;
+    *out = (yk_proto_face_t){.style = str(v, "style"), .rev = str(v, "rev")};
+    return out;
+}
+
 static const yk_proto_buddy_t *buddy_of(const cJSON *v, yk_proto_buddy_t *out) {
     if (!v) return NULL;
-    *out = (yk_proto_buddy_t){.id = str(v, "id"), .sha256 = str(v, "sha256")};
+    *out = (yk_proto_buddy_t){.id = str(v, "id"), .sha256 = str(v, "sha256"), .own_id = str(v, "ownId"), .name = str(v, "name")};
     return out;
+}
+
+/** frontEnd as the firmware holds it (yk_proto_fe_t): false when it is not one the firmware could hold (not an object of
+ *  exactly ns, agc and kbps, booleans and a whole number; kbps itself is the builder's to check). */
+static bool fe_of(const cJSON *v, yk_proto_fe_t *out) {
+    const cJSON *ns = cJSON_GetObjectItemCaseSensitive(v, "ns"), *agc = cJSON_GetObjectItemCaseSensitive(v, "agc"),
+                *kbps = cJSON_GetObjectItemCaseSensitive(v, "kbps");
+    if (!cJSON_IsObject(v) || cJSON_GetArraySize(v) != 3 || !cJSON_IsBool(ns) || !cJSON_IsBool(agc) || !cJSON_IsNumber(kbps) ||
+        kbps->valuedouble < 0 || kbps->valuedouble > 255)
+        return false;
+    *out = (yk_proto_fe_t){.ns = cJSON_IsTrue(ns), .agc = cJSON_IsTrue(agc), .kbps = (uint8_t)kbps->valuedouble};
+    return true;
+}
+
+/** listen.stop's stats as yay_mic.c holds them (yk_proto_stats_t): the firmware always has all eight and nothing more,
+ *  so a fixture without fe or with a field of its own is one it can never send (false). */
+static bool stats_of(const cJSON *v, yk_proto_stats_t *out) {
+    static const char *const KEYS[] = {"cueFromMs", "cueMs", "voiceMs", "prerollMs", "packets", "lost", "stopToSentMs"};
+    if (!cJSON_IsObject(v) || cJSON_GetArraySize(v) != 8 || !fe_of(cJSON_GetObjectItemCaseSensitive(v, "fe"), &out->fe))
+        return false;
+    int32_t got[7];
+    for (int i = 0; i < 7; i++) {
+        const cJSON *n = cJSON_GetObjectItemCaseSensitive(v, KEYS[i]);
+        if (!cJSON_IsNumber(n) || n->valuedouble < -2147483648.0 || n->valuedouble > 2147483647.0) return false;
+        got[i] = (int32_t)n->valuedouble;
+    }
+    out->cue_from_ms = got[0], out->cue_ms = got[1], out->voice_ms = got[2], out->preroll_ms = got[3];
+    out->packets = got[4], out->lost = got[5], out->stop_to_sent_ms = got[6];
+    return true;
 }
 
 /** Builds the device message the way the firmware does, from the fixture's fields. NULL when the builder refuses. */
 static char *build(const cJSON *m) {
     yk_proto_saver_t saver;
     yk_proto_buddy_t buddy;
+    yk_proto_face_t face;
     const char *type = str(m, "type");
     if (!strcmp(type, "hello")) {
         const cJSON *practice = cJSON_GetObjectItemCaseSensitive(m, "practice");
@@ -120,6 +157,7 @@ static char *build(const cJSON *m) {
             h.screen_off_s = (int)num(prefs, "screenOff", -1);
             h.saver = saver_of(cJSON_GetObjectItemCaseSensitive(prefs, "screensaver"), &saver);
             h.buddy = buddy_of(cJSON_GetObjectItemCaseSensitive(prefs, "buddy"), &buddy);
+            h.face = face_of(cJSON_GetObjectItemCaseSensitive(prefs, "face"), &face);
         }
         const cJSON *onb = cJSON_GetObjectItemCaseSensitive(m, "onboarding");
         if (onb) {
@@ -161,6 +199,11 @@ static char *build(const cJSON *m) {
     if (!strcmp(type, "listen.start"))
         return yk_proto_listen_start_ex(str(m, "turn"), (int)num(m, "preroll", -1), str(m, "side"),
                                         cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "held")));
+    const cJSON *stats = cJSON_GetObjectItemCaseSensitive(m, "stats");
+    if (!strcmp(type, "listen.stop") && stats) {  // Yay 0.3 with the front_end cap: as yay_mic.c sends it
+        yk_proto_stats_t s;
+        return stats_of(stats, &s) ? yk_proto_listen_stop_stats(str(m, "turn"), &s) : NULL;
+    }
     if (!strcmp(type, "offline.digest.say")) return yk_proto_offline_digest_say(str(m, "id"));
     if (!strcmp(type, "proactive.say")) return yk_proto_proactive_say(str(m, "id"));
     if (!strcmp(type, "onboarding.step")) {
@@ -207,6 +250,8 @@ static char *build(const cJSON *m) {
         // screensaver.set's: the screensaver Yay uses after it
         const cJSON *shows = cJSON_GetObjectItemCaseSensitive(m, "buddy");
         if (shows) return yk_proto_action_done_buddy(str(m, "id"), ok, str(m, "error"), buddy_of(shows, &buddy));
+        const cJSON *faced = cJSON_GetObjectItemCaseSensitive(m, "face");  // face.set's (Yay 0.3)
+        if (faced) return yk_proto_action_done_face(str(m, "id"), ok, str(m, "error"), face_of(faced, &face));
         const cJSON *uses = cJSON_GetObjectItemCaseSensitive(m, "screensaver");
         if (uses)
             return yk_proto_action_done_saver(str(m, "id"), ok, str(m, "error"), (int)num(m, "value", -1),
@@ -214,9 +259,10 @@ static char *build(const cJSON *m) {
         return yk_proto_action_done_value(str(m, "id"), ok, str(m, "error"), (int)num(m, "value", -1));
     }
     if (!strcmp(type, "prefs"))
-        return yk_proto_prefs_all((int)num(m, "volume", -1), (int)num(m, "brightness", -1), (int)num(m, "screenOff", -1),
-                                  saver_of(cJSON_GetObjectItemCaseSensitive(m, "screensaver"), &saver),
-                                  buddy_of(cJSON_GetObjectItemCaseSensitive(m, "buddy"), &buddy));
+        return yk_proto_prefs_face((int)num(m, "volume", -1), (int)num(m, "brightness", -1), (int)num(m, "screenOff", -1),
+                                   saver_of(cJSON_GetObjectItemCaseSensitive(m, "screensaver"), &saver),
+                                   buddy_of(cJSON_GetObjectItemCaseSensitive(m, "buddy"), &buddy),
+                                   face_of(cJSON_GetObjectItemCaseSensitive(m, "face"), &face));
     if (!strcmp(type, "app.result")) {
         char *data = cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(m, "data"));
         char *out = yk_proto_app_result(str(m, "slug"), data);
@@ -232,6 +278,22 @@ static char *build(const cJSON *m) {
     if (!strcmp(type, "auth")) return yk_proto_auth(str(m, "token"));
     if (!strcmp(type, "find.stopped")) return yk_proto_find_stopped(str(m, "id"), str(m, "by"));
     return yk_proto_turn_message(type, str(m, "turn"));  // listen.stop, listen.cancel, playback.stop (or refused)
+}
+
+/** The cases of `cases` about the face (face.set, a message with `face`) whose buddy, if any, is not one of one's own. */
+static cJSON *face_cases(const cJSON *cases) {
+    cJSON *out = cJSON_CreateArray();
+    const cJSON *c;
+    cJSON_ArrayForEach(c, cases) {
+        const cJSON *m = cJSON_GetObjectItemCaseSensitive(c, "message");
+        const cJSON *prefs = cJSON_GetObjectItemCaseSensitive(m, "prefs");
+        const cJSON *face = cJSON_GetObjectItemCaseSensitive(prefs ? prefs : m, "face");
+        const cJSON *buddy = cJSON_GetObjectItemCaseSensitive(prefs ? prefs : m, "buddy");
+        const char *kind = str(m, "kind");
+        const bool own = buddy && (cJSON_GetObjectItemCaseSensitive(buddy, "ownId") || cJSON_GetObjectItemCaseSensitive(buddy, "name"));
+        if ((face || (kind && !strcmp(kind, "face.set"))) && !own) cJSON_AddItemToArray(out, cJSON_Duplicate(c, 1));
+    }
+    return out;
 }
 
 static void test_device(const cJSON *cases, bool valid) {
@@ -327,6 +389,8 @@ static void test_server(const cJSON *cases, bool valid) {
                    folder_hello = !valid && !strncmp(name, "folder: hello.ok", 16);
         // hello.ok's binding (0.1.20) that is not one: the hello.ok still, the binding left out (the check skipped).
         const bool binding_bad = !valid && !strncmp(name, "offline: a binding", 18);
+        // hello.ok's fe (Yay 0.3) that is not one: the hello.ok still, the fe as left out (FE_DEFAULT), never the session.
+        const bool fe_bad_hello = !valid && !strcmp(str(m, "type"), "hello.ok") && !strncmp(name, "front end:", 10);
         // A sky the round screen has no icon for (Yay 0.2): the schema calls it invalid, the device reads the `today` and
         // draws no weather (设计 A7), so that a newer platform's sky never costs the day's things.
         const bool later_sky = !valid && !strcmp(name, "y02: today with a sky not listed");
@@ -353,6 +417,8 @@ static void test_server(const cJSON *cases, bool valid) {
             CHECK_CASE(t == YK_SRV_HELLO_OK && !msg.folders_given && !msg.folders, name);
         } else if (binding_bad) {
             CHECK_CASE(t == YK_SRV_HELLO_OK && !msg.binding[0], name);
+        } else if (fe_bad_hello) {
+            CHECK_CASE(t == YK_SRV_HELLO_OK && !msg.fe_given && yk_proto_fe_same(&msg.fe, &YK_PROTO_FE_DEFAULT), name);
         } else if (auto_brightness) {
             CHECK_CASE(t == YK_SRV_ACTION && msg.kind == YK_ACT_BRIGHTNESS && msg.level == -1 && msg.step == 0, name);
         } else if (valid) {
@@ -392,6 +458,14 @@ static void test_server(const cJSON *cases, bool valid) {
                 CHECK_CASE(msg.offline_notes == (cJSON_IsBool(notes) ? cJSON_IsTrue(notes) : -1), name);
                 CHECK_CASE(!strcmp(msg.binding, binding ? binding : ""), name);
             }
+            if (t == YK_SRV_HELLO_OK || t == YK_SRV_FE_SET) {  // Yay 0.3: fe as the fixture has it; hello.ok without it FE_DEFAULT
+                const cJSON *fe = cJSON_GetObjectItemCaseSensitive(m, "fe");
+                yk_proto_fe_t want = YK_PROTO_FE_DEFAULT;
+                CHECK_CASE(!fe || fe_of(fe, &want), name);
+                CHECK_CASE(msg.fe_given == (fe != NULL) && yk_proto_fe_same(&msg.fe, &want), name);
+            } else {
+                CHECK_CASE(!msg.fe_given, name);
+            }
             if (t == YK_SRV_TODAY) CHECK_CASE(today_is(msg.today, m), name);  // Yay 0.2: every field as the fixture's
             if (t != YK_SRV_TODAY) CHECK_CASE(!msg.today, name);
             // 两套部署 · 语音单独同意 (#2740): voice only with OPERATION_NOT_ALLOWED and "voice" itself; none otherwise
@@ -400,6 +474,18 @@ static void test_server(const cJSON *cases, bool valid) {
                                !strcmp(consent, "voice");
             CHECK_CASE(msg.consent == (voice ? YK_PROTO_CONSENT_VOICE : YK_PROTO_CONSENT_NONE), name);
             if (t == YK_SRV_ACTION && !strcmp(str(m, "kind"), "record.start")) CHECK_CASE(msg.kind == YK_ACT_RECORD_START, name);
+            if (t == YK_SRV_ACTION && !strcmp(str(m, "kind"), "buddy.set")) {  // Yay 0.3 too: own, ownId, name, trySeconds
+                const cJSON *pack = cJSON_GetObjectItemCaseSensitive(m, "pack");
+                const char *own = str(m, "ownId"), *named = str(m, "name");
+                const double tries = num(m, "trySeconds", 0);
+                CHECK_CASE(msg.kind == YK_ACT_BUDDY_SET && !strcmp(msg.buddy, str(m, "buddy")), name);
+                CHECK_CASE(!strcmp(msg.own_id, own ? own : "") && !strcmp(msg.buddy_name, named ? named : "") &&
+                               msg.try_seconds == (int)tries,
+                           name);
+                CHECK_CASE(!pack ? !msg.url : msg.url && !strcmp(msg.url, str(pack, "url")) &&
+                                                  msg.size == (uint32_t)num(pack, "size", 0) && !strcmp(msg.sha256, str(pack, "sha256")),
+                           name);
+            }
             if (t == YK_SRV_INBOX) {  // proactive (0.2): its id and say; the other kinds have neither
                 const char *id = str(m, "id");
                 CHECK_CASE(!strcmp(msg.inbox_kind, str(m, "kind")) && !strcmp(msg.inbox_id, id ? id : ""), name);
@@ -726,6 +812,81 @@ static void test_practice_parts(const cJSON *valid) {
     cJSON_free((void *)second);
 }
 
+// face.set (Yay 0.3, face.ts): what the firmware keeps of it, and prefs.face, action.done's face.
+static void test_face(void) {
+    yk_srv_msg_t m;
+    const char *photo =
+        "{\"type\":\"action\",\"id\":\"f1\",\"kind\":\"face.set\",\"rev\":\"9c0e4f1a2b3d\",\"style\":\"photo\","
+        "\"background\":{\"url\":\"https://x.example/p.jpg?sig=1\",\"sha256\":\"" "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809" "\",\"size\":88000},"
+        "\"clock\":{\"font\":\"round\",\"pack\":{\"url\":\"https://x.example/round.bin\",\"sha256\":\""
+        "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0" "\",\"size\":18523}},"
+        "\"textColor\":\"cream\",\"show\":{\"weather\":false,\"next\":false,\"date\":true,\"buddy\":true},"
+        "\"dimAfterS\":60,\"offAfterS\":600,\"trySeconds\":10}";
+    CHECK(parse(photo, &m) == YK_SRV_ACTION && m.kind == YK_ACT_FACE_SET);
+    CHECK(!strcmp(m.face_rev, "9c0e4f1a2b3d") && !strcmp(m.face_style, "photo") && !m.face_color[0]);
+    CHECK(m.url && !strcmp(m.url, "https://x.example/p.jpg?sig=1") && m.size == 88000 && !strncmp(m.sha256, "1a2b", 4));
+    CHECK(!strcmp(m.face_font, "round") && m.face_clock_url && !strcmp(m.face_clock_url, "https://x.example/round.bin"));
+    CHECK(m.face_clock_size == 18523 && !strncmp(m.face_clock_sha256, "0f1e", 4) && !strcmp(m.face_text, "cream"));
+    CHECK(m.face_show == (YK_PROTO_FACE_SHOW_DATE | YK_PROTO_FACE_SHOW_BUDDY));
+    CHECK(m.face_dim_s == 60 && m.face_off_s == 600 && m.face_try_s == 10);
+    yk_proto_free(&m);
+    // The buddy style: a colour, no digits needed, no try.
+    CHECK(parse("{\"type\":\"action\",\"id\":\"f2\",\"kind\":\"face.set\",\"rev\":\"1b2c3d4e5f60\",\"style\":\"buddy\","
+                "\"background\":{\"color\":\"night\"},\"textColor\":\"white\",\"show\":{\"weather\":true,\"next\":true,"
+                "\"date\":true,\"buddy\":true},\"dimAfterS\":30,\"offAfterS\":1800}", &m) == YK_SRV_ACTION);
+    CHECK(m.kind == YK_ACT_FACE_SET && !strcmp(m.face_style, "buddy") && !strcmp(m.face_color, "night") && !m.face_font[0]);
+    CHECK(!m.url && !m.face_clock_url && m.face_show == 15 && m.face_dim_s == 30 && m.face_off_s == 1800 && !m.face_try_s);
+    yk_proto_free(&m);
+    // Refused: simple without its digits; a colour for photo; a picture for simple; a dim time not one of the three; an
+    // odd rev; a digits pack over 64 KB.
+    const char *bad[] = {
+        "{\"type\":\"action\",\"id\":\"f\",\"kind\":\"face.set\",\"rev\":\"1b2c3d4e5f60\",\"style\":\"simple\",\"background\":{\"color\":\"dark\"},\"textColor\":\"white\",\"show\":{\"weather\":true,\"next\":true,\"date\":true,\"buddy\":true},\"dimAfterS\":60,\"offAfterS\":600}",
+        "{\"type\":\"action\",\"id\":\"f\",\"kind\":\"face.set\",\"rev\":\"1b2c3d4e5f60\",\"style\":\"photo\",\"background\":{\"color\":\"dark\"},\"clock\":{\"font\":\"round\",\"pack\":{\"url\":\"https://x.example/r\",\"sha256\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"size\":100}},\"textColor\":\"white\",\"show\":{\"weather\":true,\"next\":true,\"date\":true,\"buddy\":true},\"dimAfterS\":60,\"offAfterS\":600}",
+        "{\"type\":\"action\",\"id\":\"f\",\"kind\":\"face.set\",\"rev\":\"1b2c3d4e5f60\",\"style\":\"buddy\",\"background\":{\"color\":\"dark\"},\"textColor\":\"white\",\"show\":{\"weather\":true,\"next\":true,\"date\":true,\"buddy\":true},\"dimAfterS\":45,\"offAfterS\":600}",
+        "{\"type\":\"action\",\"id\":\"f\",\"kind\":\"face.set\",\"rev\":\"XYZ\",\"style\":\"buddy\",\"background\":{\"color\":\"dark\"},\"textColor\":\"white\",\"show\":{\"weather\":true,\"next\":true,\"date\":true,\"buddy\":true},\"dimAfterS\":60,\"offAfterS\":600}",
+        "{\"type\":\"action\",\"id\":\"f\",\"kind\":\"face.set\",\"rev\":\"1b2c3d4e5f60\",\"style\":\"simple\",\"background\":{\"color\":\"dark\"},\"clock\":{\"font\":\"round\",\"pack\":{\"url\":\"https://x.example/r\",\"sha256\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"size\":65537}},\"textColor\":\"white\",\"show\":{\"weather\":true,\"next\":true,\"date\":true,\"buddy\":true},\"dimAfterS\":60,\"offAfterS\":600}",
+        "{\"type\":\"action\",\"id\":\"f\",\"kind\":\"face.set\",\"rev\":\"1b2c3d4e5f60\",\"style\":\"simple\",\"background\":{\"color\":\"dark\"},\"clock\":{\"font\":\"round\",\"pack\":{\"url\":\"https://x.example/r\",\"sha256\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"size\":100}},\"textColor\":\"auto\",\"show\":{\"weather\":true,\"next\":true,\"date\":true,\"buddy\":true},\"dimAfterS\":60,\"offAfterS\":600}",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(parse(bad[i], &m) == YK_SRV_INVALID);
+        yk_proto_free(&m);
+    }
+    // The addresses: 1,024 characters taken, 1,025 refused (device.ts BUDDY_URL_MAX), the digits' and the photo's.
+    for (int which = 0; which < 2; which++) {
+        for (int n = 1024; n <= 1025; n++) {
+            static char url[1100], msg[1600];
+            snprintf(url, sizeof(url), "https://x.example/");
+            for (size_t k = strlen(url); k < (size_t)n; k++) url[k] = 'a';
+            url[n] = 0;
+            snprintf(msg, sizeof(msg),
+                     "{\"type\":\"action\",\"id\":\"f\",\"kind\":\"face.set\",\"rev\":\"1b2c3d4e5f60\",\"style\":\"photo\","
+                     "\"background\":{\"url\":\"%s\",\"sha256\":\"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809\",\"size\":88000},"
+                     "\"clock\":{\"font\":\"round\",\"pack\":{\"url\":\"%s\",\"sha256\":"
+                     "\"0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"size\":18523}},"
+                     "\"textColor\":\"white\",\"show\":{\"weather\":true,\"next\":true,\"date\":true,\"buddy\":true},"
+                     "\"dimAfterS\":60,\"offAfterS\":600}",
+                     which ? url : "https://x.example/p.jpg", which ? "https://x.example/r.bin" : url);
+            CHECK((parse(msg, &m) == YK_SRV_ACTION) == (n == 1024));
+            if (n == 1024) CHECK(strlen(which ? m.url : m.face_clock_url) == 1024);
+            yk_proto_free(&m);
+        }
+    }
+    // What Yay says it uses.
+    const yk_proto_face_t now = {.style = "photo", .rev = "9c0e4f1a2b3d"}, odd = {.style = "Photo", .rev = "9c0e4f1a2b3d"},
+                          short_rev = {.style = "photo", .rev = "9c0e"};
+    char *p = yk_proto_prefs_face(6, 8, 30, NULL, NULL, &now);
+    CHECK(p && strstr(p, "\"face\":{\"style\":\"photo\",\"rev\":\"9c0e4f1a2b3d\"}"));
+    cJSON_free(p);
+    p = yk_proto_prefs_face(6, 8, 30, NULL, NULL, NULL);  // a firmware without the cap: as before
+    CHECK(p && !strstr(p, "face"));
+    cJSON_free(p);
+    p = yk_proto_action_done_face("f1", false, "DOWNLOAD_FAILED", &now);
+    CHECK(p && strstr(p, "\"error\":\"DOWNLOAD_FAILED\"") && strstr(p, "\"rev\":\"9c0e4f1a2b3d\""));
+    cJSON_free(p);
+    CHECK(!yk_proto_prefs_face(6, 8, 30, NULL, NULL, &odd) && !yk_proto_action_done_face("f1", true, NULL, &short_rev));
+    CHECK(yk_proto_face_rev_ok("9c0e4f1a") && !yk_proto_face_rev_ok("9c0e4f1") && !yk_proto_face_rev_ok("9C0E4F1A"));
+}
+
 static void test_buddy(void) {
     yk_srv_msg_t m;
     const char *sha = "9e3b7f1d5a0c8e2f6b4d1a7c3e9f5b0d2c8a6e4f1b7d3a9c5e0f2b8d6a4c1e7f";
@@ -774,6 +935,43 @@ static void test_buddy(void) {
     CHECK(!yk_proto_prefs_all(6, 8, 30, NULL, &odd) && !yk_proto_action_done_buddy("a1", true, NULL, &short_sha));
     CHECK(yk_proto_buddy_id_ok("pip") && !yk_proto_buddy_id_ok("p") && !yk_proto_buddy_id_ok(NULL) &&
           !yk_proto_buddy_id_ok("9lives") && !yk_proto_buddy_id_ok("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+
+    // Yay 0.3: own with its ownId, a name, a try; the four's packs at most 643,072, own's at most a slot (651,264).
+    const char *own_pack = "{\"type\":\"action\",\"id\":\"a31\",\"kind\":\"buddy.set\",\"buddy\":\"own\",\"ownId\":\"k3v9q2m8x1d7\","
+                           "\"name\":\"团团\",\"trySeconds\":10,\"pack\":{\"url\":\"https://x.dev/o\",\"sha256\":"
+                           "\"9e3b7f1d5a0c8e2f6b4d1a7c3e9f5b0d2c8a6e4f1b7d3a9c5e0f2b8d6a4c1e7f\",\"size\":651264}}";
+    CHECK(parse(own_pack, &m) == YK_SRV_ACTION && !strcmp(m.buddy, "own") && !strcmp(m.own_id, "k3v9q2m8x1d7") &&
+          !strcmp(m.buddy_name, "团团") && m.try_seconds == 10 && m.size == 651264);
+    yk_proto_free(&m);
+    CHECK(parse("{\"type\":\"action\",\"id\":\"a31\",\"kind\":\"buddy.set\",\"buddy\":\"mote\",\"pack\":{\"url\":"
+                "\"https://x.dev/m\",\"sha256\":\"9e3b7f1d5a0c8e2f6b4d1a7c3e9f5b0d2c8a6e4f1b7d3a9c5e0f2b8d6a4c1e7f\","
+                "\"size\":643073}}", &m) == YK_SRV_INVALID);  // the four's stay at 643,072
+    yk_proto_free(&m);
+    // A signed address of 1,024 characters is taken, kept at its length; one more is not.
+    char *long_url = malloc(1400);
+    for (int len = 1024; len <= 1025; len++) {
+        const int head = snprintf(long_url, 1400, "{\"type\":\"action\",\"id\":\"a31\",\"kind\":\"buddy.set\",\"buddy\":\"own\","
+                                                  "\"ownId\":\"k3v9q2m8x1d7\",\"pack\":{\"url\":\"https://x.dev/");
+        const int fill = len - (int)strlen("https://x.dev/");
+        memset(long_url + head, 'a', (size_t)fill);
+        snprintf(long_url + head + fill, 1400 - (size_t)(head + fill),
+                 "\",\"sha256\":\"9e3b7f1d5a0c8e2f6b4d1a7c3e9f5b0d2c8a6e4f1b7d3a9c5e0f2b8d6a4c1e7f\",\"size\":641100}}");
+        const yk_srv_type_t t = parse(long_url, &m);
+        CHECK(len == 1024 ? t == YK_SRV_ACTION && m.url && strlen(m.url) == 1024 : t == YK_SRV_INVALID);
+        yk_proto_free(&m);
+    }
+    free(long_url);
+    // What Yay says it shows, with them: ownId and name as given; a bad one is not said.
+    const yk_proto_buddy_t own = {.id = "own", .sha256 = sha, .own_id = "k3v9q2m8x1d7", .name = "团团"};
+    p = yk_proto_action_done_buddy("a31", true, NULL, &own);
+    CHECK(p && strstr(p, "\"ownId\":\"k3v9q2m8x1d7\"") && strstr(p, "\"name\":\"团团\""));
+    cJSON_free(p);
+    const yk_proto_buddy_t bad_own = {.id = "own", .own_id = "K3"}, bad_name = {.id = "pip", .name = ""};
+    CHECK(!yk_proto_action_done_buddy("a31", true, NULL, &bad_own) && !yk_proto_prefs_all(6, 8, 30, NULL, &bad_name));
+    CHECK(yk_proto_own_id_ok("k3v9q2m8x1d7") && !yk_proto_own_id_ok("k3v9q2m8x1d") && !yk_proto_own_id_ok("K3v9q2m8x1d7") &&
+          !yk_proto_own_id_ok("kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk") && !yk_proto_own_id_ok(NULL));
+    CHECK(yk_proto_buddy_name_ok("豆豆") && yk_proto_buddy_name_ok("Mochimochi12") && !yk_proto_buddy_name_ok("团团团团团团团团团") &&
+          !yk_proto_buddy_name_ok("") && !yk_proto_buddy_name_ok("\xe5\x9b") && !yk_proto_buddy_name_ok("a\tb"));
 }
 
 static void test_saver(void) {
@@ -1467,7 +1665,188 @@ static void test_y02(const cJSON *y02, const cJSON *today_json) {
     CHECK(!strcmp(yk_proto_type_name(YK_SRV_TODAY), "today"));
 }
 
+/** 两套部署 · 语音同意, 设备从源头不发 (beyond the fixtures, till the contract's come): hello.ok's voiceConsent read as
+ *  1 / 0, left out or not a boolean -1 and the hello.ok taken all the same; consent.voice's `allowed` a boolean or the
+ *  message is not one; every other message -1. */
+static void test_voice_consent(void) {
+    static const char hello[] = "{\"type\":\"hello.ok\",\"session\":\"s1\",\"time\":1763900000000,\"owner\":{\"nickname\":\"\"},"
+                                "\"credits\":{\"remaining\":10,\"resetAt\":\"2026-11-24T00:00:00.000Z\"},\"dot\":false%s}";
+    static const struct {
+        const char *extra;
+        int want;
+    } hellos[] = {{"", -1},
+                  {",\"voiceConsent\":true", 1},
+                  {",\"voiceConsent\":false", 0},
+                  {",\"voiceConsent\":\"false\"", -1},
+                  {",\"voiceConsent\":null", -1},
+                  {",\"voiceConsent\":0", -1}};
+    for (size_t i = 0; i < sizeof(hellos) / sizeof(hellos[0]); i++) {
+        char json[512];
+        snprintf(json, sizeof(json), hello, hellos[i].extra);
+        yk_srv_msg_t m;
+        CHECK_CASE(yk_proto_parse(json, strlen(json), &m) == YK_SRV_HELLO_OK, hellos[i].extra);
+        CHECK_CASE(m.voice_consent == hellos[i].want, hellos[i].extra);
+        yk_proto_free(&m);
+    }
+    static const struct {
+        const char *json;
+        yk_srv_type_t type;
+        int want;
+    } pushes[] = {{"{\"type\":\"consent.voice\",\"allowed\":true}", YK_SRV_CONSENT_VOICE, 1},
+                  {"{\"type\":\"consent.voice\",\"allowed\":false}", YK_SRV_CONSENT_VOICE, 0},
+                  {"{\"type\":\"consent.voice\",\"allowed\":false,\"later\":1}", YK_SRV_CONSENT_VOICE, 0},
+                  {"{\"type\":\"consent.voice\"}", YK_SRV_INVALID, -1},
+                  {"{\"type\":\"consent.voice\",\"allowed\":\"no\"}", YK_SRV_INVALID, -1},
+                  {"{\"type\":\"error\",\"turn\":\"Ab12Cd34Ef56Gh78\",\"code\":\"OPERATION_NOT_ALLOWED\",\"consent\":\"voice\"}",
+                   YK_SRV_ERROR, -1}};
+    for (size_t i = 0; i < sizeof(pushes) / sizeof(pushes[0]); i++) {
+        yk_srv_msg_t m;
+        CHECK_CASE(yk_proto_parse(pushes[i].json, strlen(pushes[i].json), &m) == pushes[i].type, pushes[i].json);
+        CHECK_CASE(m.voice_consent == pushes[i].want, pushes[i].json);
+        yk_proto_free(&m);
+    }
+    CHECK(!strcmp(yk_proto_type_name(YK_SRV_CONSENT_VOICE), "consent.voice"));
+}
+
+/** The kept value (yaykit_cloud's yk_voice_consent_t: 0 untold, 1 allowed, 2 refused) after `then` from `before`, as
+ *  yaykit_session keeps it (yk_proto_voice_then, then yk_voice_consent_set). */
+static int voice_kept(int before, const yk_srv_msg_t *m) {
+    int8_t said;
+    if (!yk_proto_voice_then(m, &said)) return before;
+    return said < 0 ? 0 : said ? 1 : 2;
+}
+
+/** The contract's own (fixtures/deployments.json voiceConsentRead; device-api.ts readVoiceConsent, voiceConsentThen), the
+ *  session's: each read as `expect.read` says (a hello.ok taken all the same whatever its voiceConsent; a consent.voice
+ *  without a boolean `allowed` not one), and kept as `expect.then` says from each value kept before: hello.ok's null
+ *  clears it (untold), consent.voice's null leaves it. The token's are yaykit_account's (yaykit_cloud's test_account.c).
+ *  With the contract here and no such group, a failure: the device layer is checked against it, never skipped. */
+static void test_voice_read(const char *deployments) {
+    char *text = deployments ? read_file(deployments) : NULL;
+    cJSON *doc = text ? cJSON_Parse(text) : NULL;
+    const cJSON *cases = cJSON_GetObjectItemCaseSensitive(doc, "voiceConsentRead"), *c;
+    if (!text) {  // a kit: no contract at all
+        printf("yaykit_session: the voiceConsentRead cases left out (no fixtures/deployments.json)\n");
+        return;
+    }
+    CHECK(cJSON_IsArray(cases));
+    static const char *const KEPT[] = {"untold", "allowed", "refused"};
+    int n = 0, cleared = 0, left = 0;
+    cJSON_ArrayForEach(c, cases) {
+        if (strcmp(str(c, "from"), "session")) continue;
+        const cJSON *m = cJSON_GetObjectItemCaseSensitive(c, "message"), *expect = cJSON_GetObjectItemCaseSensitive(c, "expect");
+        const char *read = str(expect, "read"), *then = str(expect, "then");
+        CHECK_CASE(then != NULL, str(c, "why"));
+        if (!then) continue;
+        const int want = !read ? -1 : !strcmp(read, "allowed") ? 1 : 0;
+        char *json = cJSON_PrintUnformatted(m);
+        yk_srv_msg_t msg;
+        const yk_srv_type_t t = yk_proto_parse(json, strlen(json), &msg);
+        const bool hello = !strcmp(str(m, "type"), "hello.ok");
+        CHECK_CASE(hello ? t == YK_SRV_HELLO_OK : want < 0 ? t == YK_SRV_INVALID : t == YK_SRV_CONSENT_VOICE, str(c, "why"));
+        CHECK_CASE(msg.voice_consent == want, str(c, "why"));
+        for (int before = 0; before < 3; before++) {
+            const int after = voice_kept(before, &msg);
+            CHECK_CASE(!strcmp(then, "unchanged") ? after == before : !strcmp(KEPT[after], then), str(c, "why"));
+        }
+        cleared += !strcmp(then, "untold");
+        left += !strcmp(then, "unchanged");
+        yk_proto_free(&msg);
+        cJSON_free(json);
+        n++;
+    }
+    CHECK(n >= 9 && cleared >= 3 && left >= 1);
+    const cJSON *said = cJSON_GetObjectItemCaseSensitive(doc, "VOICE_CONSENT_SAID");
+    CHECK(said && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(said, "global")));  // overseas never says it
+    // Every other message keeps what was kept
+    static const char error[] = "{\"type\":\"error\",\"turn\":\"Ab12Cd34Ef56Gh78\",\"code\":\"OPERATION_NOT_ALLOWED\","
+                                "\"consent\":\"voice\"}";
+    yk_srv_msg_t msg;
+    CHECK(yk_proto_parse(error, strlen(error), &msg) == YK_SRV_ERROR && voice_kept(2, &msg) == 2 && voice_kept(1, &msg) == 1);
+    yk_proto_free(&msg);
+    printf("yaykit_session: voiceConsentRead %d session cases (%d cleared, %d left as kept)\n", n, cleared, left);
+    cJSON_Delete(doc);
+    free(text);
+}
+
+/** Yay 0.3 圆屏收音 beyond the fixtures: FE_DEFAULT is the contract's (its hello.ok "as every Yay before 0.3"), every
+ *  device case is checked to be one of the eight fields as yay_mic.c writes them, the clamp, and what the builder
+ *  refuses. */
+static void test_front_end(const cJSON *group) {
+    int devices = 0, stats_cases = 0;
+    const cJSON *c;
+    cJSON_ArrayForEach(c, cJSON_GetObjectItemCaseSensitive(group, "valid")) {
+        const cJSON *m = cJSON_GetObjectItemCaseSensitive(c, "message");
+        if (!strcmp(str(c, "from"), "device")) devices++;
+        if (cJSON_GetObjectItemCaseSensitive(m, "stats")) stats_cases++;
+        if (!strcmp(str(c, "name"), "front end: hello.ok, as every Yay before 0.3")) {
+            yk_proto_fe_t fe;
+            CHECK(fe_of(cJSON_GetObjectItemCaseSensitive(m, "fe"), &fe) && yk_proto_fe_same(&fe, &YK_PROTO_FE_DEFAULT));
+        }
+        if (!strcmp(str(m, "type"), "hello")) {  // the cap's name as Yay lists it
+            bool listed = false;
+            const cJSON *cap;
+            cJSON_ArrayForEach(cap, cJSON_GetObjectItemCaseSensitive(m, "caps")) listed |= !strcmp(cap->valuestring, YK_PROTO_CAP_FRONT_END);
+            CHECK(listed);
+        }
+    }
+    CHECK(devices >= 5 && stats_cases >= 3);
+    CHECK(YK_PROTO_FE_DEFAULT.ns && YK_PROTO_FE_DEFAULT.agc && YK_PROTO_FE_DEFAULT.kbps == 16);
+    // The edges yay_mic.c meets: no cue and nobody heard (-1, 0, -1), a turn held a day and more (held at a day), a count
+    // past turnStats' bounds, lost more than made, an fe that is not one.
+    yk_proto_stats_t s = {.cue_from_ms = -1, .cue_ms = 0, .voice_ms = -1, .preroll_ms = 0, .packets = 0, .lost = 0,
+                          .stop_to_sent_ms = 0, .fe = YK_PROTO_FE_DEFAULT};
+    char *json = yk_proto_listen_stop_stats("Ab12Cd34Ef56Gh78", &s);
+    CHECK(json && !strcmp(json, "{\"type\":\"listen.stop\",\"turn\":\"Ab12Cd34Ef56Gh78\",\"stats\":{\"cueFromMs\":-1,"
+                                "\"cueMs\":0,\"voiceMs\":-1,\"prerollMs\":0,\"packets\":0,\"lost\":0,\"stopToSentMs\":0,"
+                                "\"fe\":{\"ns\":true,\"agc\":true,\"kbps\":16}}}"));
+    free(json);
+    s = (yk_proto_stats_t){.cue_from_ms = -7, .cue_ms = 20000, .voice_ms = 700000, .preroll_ms = 1400, .packets = 2400,
+                           .lost = 2500, .stop_to_sent_ms = 90000000, .fe = {.ns = false, .agc = false, .kbps = 20}};
+    CHECK(!yk_proto_listen_stop_stats("Ab12Cd34Ef56Gh78", &s));  // as measured: out of bounds, refused
+    yk_proto_stats_clamp(&s);
+    CHECK(s.cue_from_ms == -1 && s.cue_ms == 10000 && s.voice_ms == 600000 && s.preroll_ms == 1000 && s.packets == 2000 &&
+          s.lost == 2000 && s.stop_to_sent_ms == 86400000 && yk_proto_fe_same(&s.fe, &YK_PROTO_FE_DEFAULT));
+    s.lost = 3, s.packets = 2;
+    yk_proto_stats_clamp(&s);
+    CHECK(s.lost == 2);
+    json = yk_proto_listen_stop_stats("s-0123456789abcd", &s);  // a server turn's id goes as well
+    CHECK(json != NULL);
+    free(json);
+    s.fe = (yk_proto_fe_t){.ns = false, .agc = true, .kbps = 24};
+    CHECK((json = yk_proto_listen_stop_stats("Ab12Cd34Ef56Gh78", &s)) && strstr(json, "\"fe\":{\"ns\":false,\"agc\":true,\"kbps\":24}"));
+    free(json);
+    CHECK(!yk_proto_listen_stop_stats("not a turn", &s) && !yk_proto_listen_stop_stats("Ab12Cd34Ef56Gh78", NULL));
+    // fe.set and hello.ok's fe beyond the fixtures: a kbps of 32.0 is 32, one of 32.5 is not one; fe.set with fe null,
+    // or with a string for ns, is ignored; hello.ok with fe null is the hello.ok, FE_DEFAULT.
+    static const struct {
+        const char *json;
+        yk_srv_type_t type;
+        bool given;
+        yk_proto_fe_t fe;
+    } cases[] = {
+        {"{\"type\":\"fe.set\",\"fe\":{\"kbps\":32.0,\"agc\":false,\"ns\":false}}", YK_SRV_FE_SET, true, {false, false, 32}},
+        {"{\"type\":\"fe.set\",\"fe\":{\"ns\":true,\"agc\":false,\"kbps\":32.5}}", YK_SRV_INVALID, false, {0}},
+        {"{\"type\":\"fe.set\",\"fe\":null}", YK_SRV_INVALID, false, {0}},
+        {"{\"type\":\"fe.set\",\"fe\":{\"ns\":\"false\",\"agc\":false,\"kbps\":16}}", YK_SRV_INVALID, false, {0}},
+        {"{\"type\":\"hello.ok\",\"session\":\"s\",\"time\":1,\"owner\":{\"nickname\":\"\"},\"credits\":{\"remaining\":1,"
+         "\"resetAt\":\"2026-11-22T16:00:00.000Z\"},\"dot\":false,\"fe\":null}",
+         YK_SRV_HELLO_OK, false, {true, true, 16}},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        yk_srv_msg_t msg;
+        const yk_srv_type_t t = yk_proto_parse(cases[i].json, strlen(cases[i].json), &msg);
+        CHECK_CASE(t == cases[i].type, cases[i].json);
+        if (t != YK_SRV_INVALID)
+            CHECK_CASE(msg.fe_given == cases[i].given && yk_proto_fe_same(&msg.fe, &cases[i].fe), cases[i].json);
+        yk_proto_free(&msg);
+    }
+    CHECK(!strcmp(yk_proto_type_name(YK_SRV_FE_SET), "fe.set"));
+    printf("yaykit_session: front end %d device cases (%d with stats)\n", devices, stats_cases);
+}
+
 int main(int argc, char **argv) {
+    test_voice_consent();
     char *text = argc > 1 ? read_file(argv[1]) : NULL;
     cJSON *fixtures = text ? cJSON_Parse(text) : NULL;
     CHECK(fixtures != NULL);
@@ -1533,6 +1912,31 @@ int main(int argc, char **argv) {
         }
         // Yay 0.2's group (today, record.start, listen.start's record, inbox proactive, proactive.say), and today.json
         // beside it for TODAY's numbers.
+        // App 1.3 · Yay 0.3's group (#3010, #3015): buddy.set's own, ownId, name, trySeconds; hello's buddy.own and
+        // buddy.name; prefs and action.done with ownId and name. face.set and its answers are the face's, read below.
+        const cJSON *custom = cJSON_GetObjectItemCaseSensitive(fixtures, "custom13");
+        CHECK(custom != NULL);
+        for (int v = 0; custom && v < 2; v++) {
+            cJSON *cases = cJSON_CreateArray();
+            const cJSON *c;
+            cJSON_ArrayForEach(c, cJSON_GetObjectItemCaseSensitive(custom, v ? "invalid" : "valid")) {
+                char *text = cJSON_PrintUnformatted(c);
+                const bool face = text && (strstr(text, "\"face.set\"") || strstr(text, "\"face\":"));
+                free(text);
+                if (!face) cJSON_AddItemToArray(cases, cJSON_Duplicate(c, true));
+            }
+            test_device(cases, !v);
+            test_server(cases, !v);
+            cJSON_Delete(cases);
+        }
+        // ... and the face's (face.set, prefs.face, action.done's face), those without a buddy of one's own.
+        for (int v = 0; custom && v < 2; v++) {
+            cJSON *faces = face_cases(cJSON_GetObjectItemCaseSensitive(custom, v ? "invalid" : "valid"));
+            CHECK(cJSON_GetArraySize(faces) >= (v ? 5 : 6));
+            test_device(faces, !v);
+            test_server(faces, !v);
+            cJSON_Delete(faces);
+        }
         const cJSON *y02 = cJSON_GetObjectItemCaseSensitive(fixtures, "y02");
         CHECK(y02 != NULL);
         if (y02) {
@@ -1550,6 +1954,16 @@ int main(int argc, char **argv) {
             cJSON_Delete(today_json);
             free(today_text);
         }
+        // Yay 0.3's 圆屏收音 (转写做精 ⑥): hello's front_end, hello.ok's fe, fe.set, listen.stop's stats.
+        const cJSON *front = cJSON_GetObjectItemCaseSensitive(fixtures, "frontEnd");
+        CHECK(front != NULL);
+        if (front) {
+            test_device(cJSON_GetObjectItemCaseSensitive(front, "valid"), true);
+            test_device(cJSON_GetObjectItemCaseSensitive(front, "invalid"), false);
+            test_server(cJSON_GetObjectItemCaseSensitive(front, "valid"), true);
+            test_server(cJSON_GetObjectItemCaseSensitive(front, "invalid"), false);
+            test_front_end(front);
+        }
         // Yay 0.1.19's follow group (locale.set, colorway.set, owner.colorway): once the contract has it (#1845).
         const cJSON *follow = cJSON_GetObjectItemCaseSensitive(fixtures, "follow");
         if (follow) {
@@ -1566,9 +1980,11 @@ int main(int argc, char **argv) {
     test_onboarding();
     test_region(argc > 2 ? argv[2] : NULL);
     test_consent_cases(argc > 2 ? argv[2] : NULL);
+    test_voice_read(argc > 2 ? argv[2] : NULL);
     test_follow();
     test_saver();
     test_buddy();
+    test_face();
     test_fields();
     test_modes();
     test_turns();

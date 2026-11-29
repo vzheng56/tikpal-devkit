@@ -121,6 +121,44 @@ esp_err_t board_pref_set_colorway(int colorway) {
     return err;
 }
 
+#define NAME_KEY "buddy_name"
+
+_Static_assert(BOARD_BUDDY_NAME_BYTES == YK_PREF_BUDDY_NAME_BYTES, "one length");
+
+bool board_pref_buddy_name(char out[BOARD_BUDDY_NAME_BYTES + 1]) {
+    out[0] = 0;
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
+    size_t len = YK_PREF_BUDDY_NAME_BYTES + 1;
+    const bool ok = nvs_get_str(h, NAME_KEY, out, &len) == ESP_OK && yk_board_buddy_name_ok(out);
+    nvs_close(h);
+    if (!ok) out[0] = 0;
+    return ok;
+}
+
+esp_err_t board_pref_set_buddy_name(const char *name) {
+    const bool set = name && name[0];
+    if (set && !yk_board_buddy_name_ok(name)) return ESP_ERR_INVALID_ARG;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "%s not saved: %s", NAME_KEY, esp_err_to_name(err));
+        return err;
+    }
+    char old[YK_PREF_BUDDY_NAME_BYTES + 1] = "";
+    size_t len = sizeof(old);
+    const bool had = nvs_get_str(h, NAME_KEY, old, &len) == ESP_OK;
+    if (set && (!had || strcmp(old, name))) {  // no flash write for the same name
+        err = nvs_set_str(h, NAME_KEY, name);
+        if (err == ESP_OK) err = nvs_commit(h);
+    } else if (!set && had) {
+        err = nvs_erase_key(h, NAME_KEY);
+        if (err == ESP_OK) err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
+
 esp_err_t board_pref_set_buddy(int buddy) {
     const uint8_t value = (uint8_t)yk_board_pref_clamp(YK_PREF_BUDDY, buddy);
     nvs_handle_t h;

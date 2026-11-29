@@ -1,13 +1,15 @@
 // Host test: yk_cloud_me() keeps the owner it reads, yk_cloud_me_ex(…, false) leaves it as it is (Yay's daily check
 // reads /me for its time zone; its language comes only with hello.ok). yaykit_cloud.c built against test/stub, with
 // the HTTPS helpers and the account answered here. Also 问字's refusal held for want of voice consent (两套部署 · 语音
-// 单独同意 V5: yk_cloud_hanzi_consent), against fixtures/deployments.json's voiceConsentHttp (the first argument).
+// 单独同意 V5: yk_cloud_hanzi_consent), and 识别's and the files' (开发包 1.13: yk_cloud_asr_consent,
+// yk_cloud_file_register_consent, yk_cloud_file_complete_consent, yk_cloud_file_transcribe_consent), against fixtures/deployments.json's voiceConsentHttp (the first argument).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "yaykit_account.h"
 #include "yaykit_cloud.h"
+#include "fake_voice.h"
 #include "yk_http.h"
 
 static int checks, failures;
@@ -454,6 +456,278 @@ static void hanzi_consent(const char *deployments) {
     CHECK(yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_NONE);
 }
 
+// ------------------------------ 识别、文件登记、完成、转写: a refusal's consent (两套部署 · 语音单独同意, 开发包 1.13:
+// yk_cloud_asr_consent, yk_cloud_file_register_consent, yk_cloud_file_complete_consent, yk_cloud_file_transcribe_consent;
+// consent.ts VOICE_CONSENT_GATES.device: /device/v1/asr, /files/:id/transcribe; .upload: a recording's POST /files and
+// /files/:id/complete)
+
+typedef enum { ASR, REGISTER, COMPLETE, TRANSCRIBE, HEARD_COUNT } heard_t;
+static const char *const HEARD[] = {"yk_cloud_asr", "yk_cloud_file_register", "yk_cloud_file_complete",
+                                    "yk_cloud_file_transcribe"};
+static const char *const HEARD_PATH[] = {"/device/v1/asr?language=zh", "/device/v1/files", "/device/v1/files/f1/complete",
+                                         "/device/v1/files/f1/transcribe"};
+static const char ASR_OK[] = "{\"text\":\"你好\",\"seconds\":1.2,\"language\":\"zh\"}";
+static const char FILE_OK[] = "{\"file\":{\"id\":\"f1\",\"state\":\"complete\",\"transcript\":{\"state\":\"queued\"}}}";
+static bool s_no_out;  // the next completion or transcription asks for no answer (out NULL)
+
+static yk_cloud_consent_t heard_consent(heard_t which) {
+    switch (which) {
+    case ASR: return yk_cloud_asr_consent();
+    case REGISTER: return yk_cloud_file_register_consent();
+    case COMPLETE: return yk_cloud_file_complete_consent();
+    default: return yk_cloud_file_transcribe_consent();
+    }
+}
+static const char *heard_ok(heard_t which) { return which == ASR ? ASR_OK : FILE_OK; }
+
+/** One call of `which`, answered `status` with `body` (0: no answer), and after a new token `then_status` with
+ *  `then_body`. Its code in *code. */
+static esp_err_t heard(heard_t which, int status, const char *body, int then_status, const char *then_body,
+                       const char **code) {
+    static const uint8_t wav[64];
+    static yk_cloud_asr_t asr;
+    static yk_cloud_file_t file;
+    static const yk_cloud_file_info_t recording = {
+        .id = "20261122-091530-a1b2",
+        .kind = "recording",
+        .content_type = "audio/wav",
+        .size = 64000,
+        .sha256 = "0000000000000000000000000000000000000000000000000000000000000000",
+        .duration_ms = 2000,
+        .speech_ms = -1,
+    };
+    reset();
+    reply(status, body);
+    reply(then_status, then_body);
+    s_prepare_ok = !s_no_wifi;
+    *code = NULL;
+    esp_err_t err;
+    switch (which) {
+    case ASR: err = yk_cloud_asr(wav, sizeof(wav), YK_CLOUD_WAV, "zh", &asr, code); break;
+    case REGISTER: err = yk_cloud_file_register(&recording, &file, code); break;
+    case COMPLETE: err = yk_cloud_file_complete("f1", s_no_out ? NULL : &file, code); break;
+    default: err = yk_cloud_file_transcribe("f1", "zh", s_no_out ? NULL : &file, code); break;
+    }
+    if (s_replies_used) CHECK(!strcmp(s_path, HEARD_PATH[which]));
+    return err;
+}
+
+/** `with` and `plain` (the same refusal without its consent) at 403: `want` with it, none without; the code the same
+ *  either way; asked once (nothing sent again for it). */
+static void heard_refused_as(heard_t which, const char *with, const char *plain, yk_cloud_consent_t want) {
+    const char *code = NULL, *plain_code = NULL;
+    CHECK(heard(which, 403, plain, 0, NULL, &plain_code) == ESP_FAIL);
+    CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+    CHECK(heard(which, 403, with, 0, NULL, &code) == ESP_FAIL);
+    CHECK(heard_consent(which) == want);
+    CHECK(s_replies_used == 1);
+    CHECK(code && plain_code && !strcmp(code, plain_code));
+}
+
+static void heard_consents(const char *deployments) {
+    const char *code = NULL;
+    for (int w = 0; w < HEARD_COUNT; w++) CHECK(heard_consent((heard_t)w) == YK_CLOUD_CONSENT_NONE);  // before any call
+    char *text = deployments ? slurp(deployments) : NULL;
+    cJSON *doc = text ? cJSON_Parse(text) : NULL;
+    const cJSON *http = cJSON_GetObjectItemCaseSensitive(doc, "voiceConsentHttp");
+    if (!http)
+        printf("yaykit_cloud me: asr, files: the voiceConsentHttp cases left out (no fixtures/deployments.json)\n");
+    for (int w = 0; w < HEARD_COUNT; w++) {
+        const heard_t which = (heard_t)w;
+        const cJSON *c;
+        int voice = 0, none = 0;
+        cJSON_ArrayForEach(c, http) {
+            const cJSON *body = cJSON_GetObjectItemCaseSensitive(c, "body");
+            const cJSON *want = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(c, "expect"), "consent");
+            CHECK(cJSON_IsObject(body) && want);
+            if (!cJSON_IsObject(body)) continue;
+            const bool is_voice = cJSON_IsString(want) && !strcmp(want->valuestring, "voice");
+            char *with = printed(body, false), *plain = printed(body, true);
+            heard_refused_as(which, with, plain, is_voice ? YK_CLOUD_CONSENT_VOICE : YK_CLOUD_CONSENT_NONE);
+            cJSON_free(with);
+            cJSON_free(plain);
+            if (is_voice) voice++;
+            else none++;
+        }
+        if (http) CHECK(voice >= 1 && none >= 4);
+
+        // The device service's, then: without it (the app not allowed it, a frozen account) as today; beside another
+        // code, none (that code read as ever)
+        heard_refused_as(which, VOICE, "{\"error\":\"OPERATION_NOT_ALLOWED\"}", YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && !strcmp(code, "OPERATION_NOT_ALLOWED"));
+        CHECK(heard(which, 403, "{\"error\":\"CREDITS_EXHAUSTED\",\"consent\":\"voice\"}", 0, NULL, &code) == ESP_FAIL);
+        CHECK(!strcmp(code, "CREDITS_EXHAUSTED") && heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(which, 403, "{\"error\":\"OPERATION_NOT_ALLOWED\",\"consent\":\"photo\"}", 0, NULL, &code) == ESP_FAIL);
+        CHECK(!strcmp(code, "OPERATION_NOT_ALLOWED") && heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(which, 403, "{\"error\":\"OPERATION_NOT_ALLOWED\",\"consent\":[\"voice\"]}", 0, NULL, &code) == ESP_FAIL);
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(which, 403, "not json", 0, NULL, &code) == ESP_FAIL && !strcmp(code, "SERVER"));
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+
+        // Only a 403's body: the same body at any other status is none, its code as ever
+        static const int others[] = {200, 400, 401, 404, 409, 429, 500, 503};
+        for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+            CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+            CHECK(heard(which, others[i], VOICE, 0, NULL, &code) == ESP_FAIL);
+            CHECK(!strcmp(code, others[i] == 200 ? "SERVER" : "OPERATION_NOT_ALLOWED"));  // a 200 not an answer: SERVER
+            CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE && s_replies_used == 1);
+        }
+
+        // Held, then the next call gets through: none; so after another refusal, a plain one, no answer, no Wi-Fi
+        CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard(which, 200, heard_ok(which), 0, NULL, &code) == ESP_OK);
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard(which, 429, "{\"error\":\"RATE_LIMITED\"}", 0, NULL, &code) == ESP_FAIL && !strcmp(code, "RATE_LIMITED"));
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard(which, 403, "{\"error\":\"OPERATION_NOT_ALLOWED\"}", 0, NULL, &code) == ESP_FAIL);
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard(which, 0, NULL, 0, NULL, &code) == ESP_FAIL && !strcmp(code, "NETWORK"));
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+        s_no_wifi = true;  // nothing sent at all
+        CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && !strcmp(code, "NO_WIFI") && !s_replies_used);
+        s_no_wifi = false;
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+
+        // A new token first, then held: the second answer's, asked twice in all. Held first: asked once.
+        CHECK(heard(which, 401, "{\"error\":\"TOKEN_EXPIRED\"}", 403, VOICE, &code) == ESP_FAIL && s_replies_used == 2);
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_VOICE && !strcmp(code, "OPERATION_NOT_ALLOWED"));
+        CHECK(heard(which, 401, "{\"error\":\"TOKEN_EXPIRED\"}", 200, heard_ok(which), &code) == ESP_OK);
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_NONE && s_replies_used == 2);
+        CHECK(heard(which, 403, VOICE, 200, heard_ok(which), &code) == ESP_FAIL && s_replies_used == 1);
+        CHECK(heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+
+        // A completion or transcription that asks for no answer (out NULL) is read the same
+        if (which == COMPLETE || which == TRANSCRIBE) {
+            s_no_out = true;
+            CHECK(heard(which, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+            CHECK(heard(which, 200, FILE_OK, 0, NULL, &code) == ESP_OK && heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+            s_no_out = false;
+        }
+        printf("yaykit_cloud me: %s: a 403's consent read beside its code, forgotten at the next call\n", HEARD[which]);
+    }
+    cJSON_Delete(doc);
+    free(text);
+
+    // Each its own: another one's success does not clear it, another one's refusal does not set it
+    for (int a = 0; a < HEARD_COUNT; a++)
+        for (int b = 0; b < HEARD_COUNT; b++) {
+            if (a == b) continue;
+            const heard_t x = (heard_t)a, y = (heard_t)b;
+            CHECK(heard(x, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(x) == YK_CLOUD_CONSENT_VOICE);
+            CHECK(heard(y, 200, heard_ok(y), 0, NULL, &code) == ESP_OK);
+            CHECK(heard_consent(x) == YK_CLOUD_CONSENT_VOICE && heard_consent(y) == YK_CLOUD_CONSENT_NONE);
+            CHECK(heard(x, 200, heard_ok(x), 0, NULL, &code) == ESP_OK && heard_consent(x) == YK_CLOUD_CONSENT_NONE);
+            CHECK(heard(y, 403, VOICE, 0, NULL, &code) == ESP_FAIL);
+            CHECK(heard_consent(x) == YK_CLOUD_CONSENT_NONE && heard_consent(y) == YK_CLOUD_CONSENT_VOICE);
+        }
+    // ... nor the file's other calls (status, delete), /me and 问字; and it leaves 问字's as it is
+    static yk_cloud_file_t file;
+    yk_cloud_me_t me;
+    for (int a = 0; a < HEARD_COUNT; a++) {
+        const heard_t x = (heard_t)a;
+        CHECK(heard(x, 403, VOICE, 0, NULL, &code) == ESP_FAIL && heard_consent(x) == YK_CLOUD_CONSENT_VOICE);
+        reset();
+        reply(200, FILE_OK);
+        reply(200, FILE_OK);
+        reply(200, ME);
+        CHECK(yk_cloud_file_status("f1", &file, &code) == ESP_OK && yk_cloud_file_delete("f1", &code) == ESP_OK);
+        CHECK(yk_cloud_me(&me, &code) == ESP_OK && s_replies_used == 3);
+        CHECK(hanzi(NULL, 200, ANSWER, 0, NULL, &code) == ESP_OK && heard_consent(x) == YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard(x, 200, heard_ok(x), 0, NULL, &code) == ESP_OK && heard_consent(x) == YK_CLOUD_CONSENT_NONE);
+        reset();
+        reply(403, VOICE);
+        reply(403, VOICE);
+        CHECK(yk_cloud_file_status("f1", &file, &code) == ESP_FAIL && yk_cloud_file_delete("f1", &code) == ESP_FAIL);
+        CHECK(s_replies_used == 2 && heard_consent(x) == YK_CLOUD_CONSENT_NONE);
+        CHECK(hanzi(NULL, 403, VOICE, 0, NULL, &code) == ESP_FAIL && yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard_consent(x) == YK_CLOUD_CONSENT_NONE);
+        CHECK(heard(x, 403, VOICE, 0, NULL, &code) == ESP_FAIL && yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_VOICE);
+        CHECK(heard(x, 200, heard_ok(x), 0, NULL, &code) == ESP_OK && yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_VOICE);
+        CHECK(hanzi(NULL, 200, ANSWER, 0, NULL, &code) == ESP_OK && yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_NONE);
+    }
+}
+
+/** 两套部署 · 语音同意, 设备从源头不发: told DENIED, every call with the user's voice in it (and the transcription) asks
+ *  the platform again first (yk_voice_consent_held: a fresh token, when it is time to); still DENIED, it is refused here
+ *  as the platform would refuse it (OPERATION_NOT_ALLOWED, its consent VOICE) and nothing of it is asked. Agreed since:
+ *  it goes. A typed question, a photo, a completion go as ever, asking nothing again. /me says nothing of it. */
+static void held_back(void) {
+    const char *code = NULL;
+    for (int round = 0; round < 3; round++) {
+        // 0: asked again, still DENIED; 1: not time to ask, DENIED as kept; 2: asked again, agreed since
+        g_voice_due = round != 1;
+        g_voice_then = round == 2 ? YK_VOICE_CONSENT_ALLOWED : YK_VOICE_CONSENT_DENIED;
+        const bool goes = round == 2;
+        for (int w = 0; w < HEARD_COUNT; w++) {
+            const heard_t which = (heard_t)w;
+            g_voice = YK_VOICE_CONSENT_DENIED;
+            const int asks = g_voice_asks;
+            const esp_err_t err = heard(which, 200, heard_ok(which), 0, NULL, &code);
+            if (which == COMPLETE) {  // no voice in it, the kind not known here: the platform's to refuse, as ever
+                CHECK(err == ESP_OK && s_replies_used == 1 && g_voice_asks == asks);
+                continue;
+            }
+            CHECK(g_voice_asks == asks + (round != 1));  // at most once a request
+            if (goes) {
+                CHECK(err == ESP_OK && s_replies_used == 1 && heard_consent(which) == YK_CLOUD_CONSENT_NONE);
+                continue;
+            }
+            CHECK(err == ESP_FAIL && s_replies_used == 0);
+            CHECK(code && !strcmp(code, "OPERATION_NOT_ALLOWED") && heard_consent(which) == YK_CLOUD_CONSENT_VOICE);
+        }
+        g_voice = YK_VOICE_CONSENT_DENIED;
+        int asks = g_voice_asks;
+        const esp_err_t looked = hanzi(NULL, 200, ANSWER, 0, NULL, &code);
+        CHECK(g_voice_asks == asks + (round != 1));
+        if (goes) {
+            CHECK(looked == ESP_OK && H.posts == 1 && yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_NONE);
+        } else {
+            CHECK(looked == ESP_FAIL && H.posts == 0);
+            CHECK(!strcmp(code, "OPERATION_NOT_ALLOWED") && yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_VOICE);
+        }
+        g_voice = YK_VOICE_CONSENT_DENIED;
+        asks = g_voice_asks;
+        CHECK(hanzi("鹰", 200, ANSWER, 0, NULL, &code) == ESP_OK && H.posts == 1);  // typed: no voice in it, nothing asked
+        CHECK(yk_cloud_hanzi_consent() == YK_CLOUD_CONSENT_NONE && g_voice_asks == asks);
+        static const uint8_t wav[64];
+        g_voice = YK_VOICE_CONSENT_DENIED;
+        memset(&H, 0, sizeof(H));
+        H.on = true;
+        s_prepare_ok = true;
+        const esp_err_t scened = yk_cloud_scene("hanzi/lookup", "audio/wav", wav, sizeof(wav), on_hanzi, NULL, &code);
+        CHECK(goes ? H.posts == 1 : scened == ESP_FAIL && !strcmp(code, "OPERATION_NOT_ALLOWED") && H.posts == 0);
+        H.on = false;
+    }
+    g_voice = YK_VOICE_CONSENT_DENIED;
+    g_voice_due = true;
+    g_voice_then = YK_VOICE_CONSENT_DENIED;
+    static yk_cloud_file_t file;
+    static const yk_cloud_file_info_t photo = {.id = "p1", .kind = "photo", .content_type = "image/jpeg", .size = 10,
+                                               .duration_ms = -1, .speech_ms = -1};
+    int asks = g_voice_asks;
+    reset();
+    reply(200, FILE_OK);
+    s_prepare_ok = true;
+    CHECK(yk_cloud_file_register(&photo, &file, &code) == ESP_OK && s_replies_used == 1 && g_voice_asks == asks);
+    // /me says nothing of it any more (总策划 11-23: the token's answer does)
+    yk_cloud_me_t me;
+    reset();
+    reply(200, "{\"credits\":{\"remaining\":1,\"resetAt\":\"2026-10-27T00:00:00+08:00\"},\"voiceConsent\":true}");
+    CHECK(yk_cloud_me_ex(&me, false, &code) == ESP_OK && g_voice == YK_VOICE_CONSENT_DENIED);
+    // 问字's warm-up at the press asks again when it is time to, before its connection is made
+    asks = g_voice_asks;
+    reset();
+    reply(200, ME);
+    (void)yk_cloud_hanzi_warm(&me, &code);
+    CHECK(g_voice_asks == asks + 1);
+    yk_cloud_hanzi_cool();
+    g_voice = YK_VOICE_CONSENT_UNTOLD;
+}
+
 int main(int argc, char **argv) {
     yk_cloud_me_t me;
     const char *code = NULL;
@@ -506,6 +780,8 @@ int main(int argc, char **argv) {
 
     pieces();
     hanzi_consent(argc > 1 ? argv[1] : NULL);
+    heard_consents(argc > 1 ? argv[1] : NULL);
+    held_back();
 
     printf("yaykit_cloud me host tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

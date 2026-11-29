@@ -15,9 +15,11 @@
 //     its own start check (yay_power.h);
 //   - at YK_POWER_LOW caps the brightness at YK_POWER_BRIGHTNESS_MAX and the screen-off time at
 //     YK_POWER_SCREEN_OFF_LOW_S, as Yay does; plugged in, every cap goes.
-// The thresholds are Yay's step 1 as it is today (yay_power.h, 0.1.8): percent on yaykit_board's curve of a resting cell
-// (3.30 V = 0 %, 3.50 V = 5 %, 3.60 V = 10 %, 3.70 V = 25 %). They become millivolts once a device on its battery has
-// been measured (battery over-discharge 4.7): only these constants change then.
+// The thresholds are Yay's step 1 as it is today (yay_power.h, 0.1.8): percent on yaykit_board's curve, the factory's of
+// 11-26 (3.45 V = 0 %, 3.55 V = 2 %, 3.60 V = 5 %, 3.67 V = 10 %, 3.705 V = 15 %, 4.20 V = 100 %; 0.3 before it had
+// 3.55 V at 5 %, the 4.2 V table before that 3.50 V). The sleep is never under 3.55 V (board.h BOARD_BATTERY_FLOOR_*). They
+// become millivolts once a device on its battery has been measured (battery over-discharge 4.7): only these constants
+// change then.
 #pragma once
 
 #include <stdbool.h>
@@ -28,7 +30,7 @@ extern "C" {
 #endif
 
 #define YK_POWER_LOW 15                // on battery: brightness and screen-off capped (Yay's YAY_POWER_LOW)
-#define YK_POWER_EMPTY 5               // about 3.50 V: an app's start at or below it sleeps; running, see the next
+#define YK_POWER_EMPTY 5               // 3.60 V (the 11-26 table): an app's start at or below it sleeps; running, see the next
 #define YK_POWER_EMPTY_READS 2         // readings in a row at YK_POWER_EMPTY or below before a running app sleeps
                                        // (one reading pulled down by the speaker does not)
 #define YK_POWER_BRIGHTNESS_MAX 60     // percent, while low (Yay's YAY_POWER_BRIGHTNESS_MAX)

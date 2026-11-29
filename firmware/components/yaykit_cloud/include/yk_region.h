@@ -2,9 +2,9 @@
 // 4.1-4.5): a row of the contract's region table, include/yk_regions_gen.h. Only yk_region.c reads the table; everything
 // else asks here, or calls yk_cloud_origin() (yaykit_cloud.h) and yk_session_url() (yaykit_session.h).
 //
-// With CONFIG_YK_REGIONS off (the default) the device is always in row 0, global, and nothing here reads or writes NVS:
-// the addresses are today's. On, the region is yk_acct `rg` as stored, read once (yk_account_init() asks first) and
-// kept: no `rg`, or a name not in the table, is global. Only an activation writes `rg` (yk_region_store(), which keeps
+// With CONFIG_YK_REGIONS off (every firmware before YK_API_LEVEL 7; on by default since) the device is always in
+// row 0, global, and nothing here reads or writes NVS: the addresses are as before. On, the region is yk_acct `rg` as
+// stored, read once (yk_account_init() asks first) and kept: no `rg`, or a name not in the table, is global. Only an activation writes `rg` (yk_region_store(), which keeps
 // the new row at once, declared in the component's own yk_region_store.h: no app moves the region), before its request:
 // the claim's prefix says the row.
 //

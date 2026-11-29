@@ -1,11 +1,11 @@
 ---
 name: tikpal-app
-description: 用 Tikpal 开发包做 Tikpal Voice 应用（扩展固件）的规矩和做法。在这个应用仓库里写代码、改界面、加功能、编译、写进测试圆屏、看日志和内存、自测、交审核、看审核进度和拦下的问题（./kit submit、./kit status，或者开发者平台的 MCP）时使用。Use for any work in a Tikpal app repository made by `kit new`: the round screen extension's code, UI, side key, launch parameters and results, cloud calls, building with ./kit, installing over USB, self-testing, submitting and following the review (./kit submit, ./kit status, or the developer platform's MCP).
+description: 用 Tikpal 开发包做 Tikpal Voice 应用（扩展固件）的规矩和做法。在这个应用仓库里写代码、改界面、加功能、编译、写进测试用的 Tikpal Voice、看日志和内存、自测、交审核、看审核进度和拦下的问题（./kit submit、./kit status，或者开发者平台的 MCP）时使用。Use for any work in a Tikpal app repository made by `kit new`: the round screen extension's code, UI, side key, launch parameters and results, cloud calls, building with ./kit, installing over USB, self-testing, submitting and following the review (./kit submit, ./kit status, or the developer platform's MCP).
 ---
 
 # Tikpal 应用
 
-这个仓库是一个 Tikpal Voice 应用（扩展固件）：装在圆屏的位置 2 或 3，由 Tikpal 主固件打开；用户双击侧键开应用环、点中间回到主固件。同一时间圆屏上只跑一个固件，打开和回去都是重启。
+这个仓库是一个 Tikpal Voice 应用（扩展固件）：装在 Tikpal Voice 的位置 2 或 3，由 Tikpal 主固件打开；用户双击侧键开应用环、点中间回到主固件。同一时间 Tikpal Voice 上只跑一个固件，打开和回去都是重启。
 
 ## 先读（按需要）
 
@@ -38,13 +38,13 @@ description: 用 Tikpal 开发包做 Tikpal Voice 应用（扩展固件）的规
 ## 硬规则
 
 1. **`devkit/` 只读。** 它是开发包（git 子模块），钉在一个版本上。不改、不复制一份改。组件缺什么，记下来告诉用户，在开发包仓库开「需求」单，由 Tikpal 做进下一版开发包。
-2. **不擦圆屏。** 只用 `./kit install --slot 2|3` 写一个位置；不用 esptool 整片写、不擦 Flash，不碰位置 1（Tikpal 主固件）和恢复器。
+2. **不擦 Tikpal Voice。** 只用 `./kit install --slot 2|3` 写一个位置；不用 esptool 整片写、不擦 Flash，不碰位置 1（Tikpal 主固件）和恢复器。
 3. **`yk_app_start()` 是 NVS 之后第一个调用**；画好主界面、控制台起来以后 `yk_app_ready()`。
 4. **侧键**：用 `yk_app_on_key()`，`yk_key_init` 开 `delay_tap`；双击留给系统（应用环）；语音对话（`voice.session`）目前只给 Tikpal 自己的应用；开发包的对话能力在设计中，`talks` 先不用设。不轮询 GPIO0。
 5. **资源各有其主**：屏幕先 `board_lock()`；录音只走 `yaykit_audio`，放音只走 `yaykit_speak`（不碰 GPIO43）；Wi-Fi 只 `yk_wifi_start()`（不配网）；令牌只用 `yk_account_token()`；回主固件用 `yk_return_home()`，不直接改启动分区；TF 卡只经 `yaykit_tf`（不自己挂卡、不写 `/sdcard` 路径），四个共享文件夹只读，要在 `app.json` 写 `permissions.folders` 并申请；姿态只经 `yaykit_motion`（不自己读传感器），用了就在 `permissions.device` 写 `motion`，`on_event` 回调跑在姿态任务里，只记下来、到 LVGL 任务里再用，`switch` 留 `default`（app-guide 第 3 节「姿态」）。振动只经 `yaykit_haptic`（1.11 起；不自己用 `gpio_*`、LEDC 碰 GPIO46，不调 `yk_haptic_set_settings()`、`yk_haptic_set_battery_low()`、`yk_haptic_flash()`、`yk_haptic_metering()`），用了就在 `permissions.device` 写 `vibration`；先有声音，振动配在旁边（app-guide 第 3 节「振动」）。
 6. **NVS**：只写自己的命名空间 `yk_<简称>`（简称 = slug 去掉连字符，`night-light` 就是 `yk_nightlight`；≤ 15 个字符，超了截到 15）；绝不 `nvs_flash_erase()`。
 7. **名字**：项目名 `yaykit_<slug，连字符换下划线>`；记录的 kind、`yk cmd` 的命令名用去掉连字符的简称做前缀（`mytimer.session`），只用小写字母、数字和点。
-8. **界面**：只用 `yk_round.h` 的主题色和字号（同一目录的 `yk_theme.h` 是生成它的底层令牌，数值和圆屏规范不完全一样，应用里别直接用），不写死颜色，不用蓝色；文字在半径 200 的安全圆里；正文 22–24（三行放不下可以用 20），说明不小于 16，不为塞字缩字；说人话，不显示错误码。开发包 1.10 起，点一下要按下和抬起在同一个按钮上、手指没挪出 10 px、按着不到 1.5 秒（`yk_ui_button()` 已经是）；自己用 `LV_EVENT_CLICKED` 的照 app-guide 第 6 节核；慢慢拖既不算滑也不算点。
+8. **界面**：只用 `yk_round.h` 的主题色和字号（同一目录的 `yk_theme.h` 是生成它的底层令牌，数值和设计规范不完全一样，应用里别直接用），不写死颜色，不用蓝色；文字在半径 200 的安全圆里；正文 22–24（三行放不下可以用 20），说明不小于 16，不为塞字缩字；说人话，不显示错误码。开发包 1.10 起，点一下要按下和抬起在同一个按钮上、手指没挪出 10 px、按着不到 1.5 秒（`yk_ui_button()` 已经是）；自己用 `LV_EVENT_CLICKED` 的照 app-guide 第 6 节核；慢慢拖既不算滑也不算点。
 9. **内存**：内部 RAM 从 ready 起的最低（`./kit info` 的 `heap.internalMinSinceReady`）不低于 40,000 字节，低于 60,000 字节在应用仓库的 README 里写原因；大东西放 PSRAM。
 10. **云**：调之前 `yk_cloud_has()`；限额从 `/me.capabilities` 读；提示词和模型不写进固件；忽略不认识的字段。
 11. **安全**：代码、日志、提交包里不出现密钥、令牌、账号、设备编号（`kit logs`、`kit info` 已经把设备编号抹掉了）。

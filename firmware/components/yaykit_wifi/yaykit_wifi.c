@@ -78,6 +78,9 @@ static volatile uint8_t target = YK_WIFI_LIST_NONE;  // a slot, or TRIAL
 static uint8_t tries;                              // attempts at `target` in PH_QUICK
 static volatile bool refused, gone;                // the last attempt: its password refused / its network not there
 static volatile uint8_t last_reason;
+static volatile bool ps_none;  // modem sleep off (yk_wifi_set_awake): what esp_wifi was last told; written by
+                               // yk_wifi_start() and by the caller of yk_wifi_set_awake(), the main firmware's loop
+static volatile int8_t ps_failed = -1;  // the ask whose esp_wifi_set_ps() failed last (-1: none): logged once
 static bool fresh_scan;      // under `lock`: a scan ended since the last round was planned
 static bool trial_seen;      // the new network was in the last scan
 static int8_t join_seen;     // the network being tried was in the scan before: 1, 0, or -1 not known
@@ -607,10 +610,24 @@ esp_err_t yk_wifi_start(void) {
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     phase = known() ? PH_QUICK : PH_IDLE;
     state = known() ? YK_WIFI_CONNECTING : YK_WIFI_UNCONFIGURED;
-    // Modem sleep is required while BLE shares the radio.
+    // Modem sleep is required while BLE shares the radio; off only for a conversation, asked (yk_wifi_set_awake).
     if ((err = esp_wifi_start()) != ESP_OK) return err;
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+    ps_none = false;
     return ESP_OK;
+}
+
+void yk_wifi_set_awake(bool awake) {
+    if (state == YK_WIFI_OFF || awake == ps_none) return;  // not started (asked again next time), or told already
+    const esp_err_t err = esp_wifi_set_ps(awake ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+    if (err != ESP_OK) {  // between yk_wifi_start()'s state and its esp_wifi_start(), say: tried again next time
+        if (ps_failed != (int8_t)awake) printf("YK_WIFI ps=%s failed err=%d\n", awake ? "none" : "min_modem", (int)err);
+        ps_failed = (int8_t)awake;
+        return;
+    }
+    ps_failed = -1;
+    ps_none = awake;
+    printf("YK_WIFI ps=%s\n", awake ? "none" : "min_modem");
 }
 
 yk_wifi_state_t yk_wifi_state(void) { return state; }

@@ -10,7 +10,7 @@ config YK_CLOUD_ORIGIN
 
 config YK_REGIONS
     bool "Choose the deployment by the device's region (two deployments)"
-    default n
+    default y
     help
         Two deployments, elsewhere (global) and mainland China (cn), from one firmware (docs/delivery/
         2026-11-20-两套部署-总纲.md; the firmware's plan 4.1-4.5). The addresses are the contract's region table,
@@ -18,8 +18,13 @@ config YK_REGIONS
         region is yk_acct `rg` as stored, read once at start: no `rg`, or a name not in the table, is row 0, global.
         yk_cloud_origin() and yk_session_url() (yaykit_session) are then that row's addresses; global's stay
         CONFIG_YK_CLOUD_ORIGIN and YK_SESSION_URL, so a development build's own origin still works.
-        Off (the default, every firmware until the release that turns it on): always global, nothing read from NVS,
-        the addresses exactly today's. This setting writes no `rg`: activation by the claim's prefix does, later.
+        On by default since YK_API_LEVEL 7 (the firmware's step 4 plan 2.2, 总策划 11-22): an app built against 7 is
+        built with it on, and the other way round. firmware-package.ts regionLevelProblem (pnpm firmware:pack) and the
+        kit check (devkit/tools/check_app.py) refuse an extension whose app.json's apiLevel and this setting disagree.
+        An sdkconfig made before this default keeps its `# CONFIG_YK_REGIONS is not set`: delete it and build again.
+        Off (every firmware before level 7; the host tests build both, off with -DCONFIG_YK_REGIONS=0): always
+        global, nothing read from NVS, the addresses exactly as before. This setting writes no `rg`: activation by the
+        claim's prefix does.
 
 config YK_CLOUD_HTTP_BUFFER_MIN
     int "Smallest HTTP buffer, in bytes"

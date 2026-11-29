@@ -299,6 +299,64 @@ static void test_pipeline_16k(void) {
     free(fe);
 }
 
+/** Yay 0.3 (转写做精 ⑥, fe.agc false): fixed_gain is one gain for everything with a slow limiter; without it the second
+ *  stage is the automatic gain and limiter it always was, sample for sample. */
+static void test_fixed_gain(void) {
+    enum { CHUNK = 256, N = 64 * CHUNK };  // whole chunks
+    static float a[N], b[N];
+    static int16_t pa[N], pb[N];
+    // As it always was: yk_fe_finish without fixed_gain is the AGC and the limiter, nothing else.
+    for (int i = 0; i < N; i++) a[i] = b[i] = 0.01f * sinf((float)(2 * PI * 300 * i / 16000)) * (i % 4000 < 2000 ? 1 : 0.1f);
+    yk_fe_config_t cfg;
+    yk_fe_config_for(YK_AUDIO_PUSH_TO_TALK, &cfg);
+    CHECK(!cfg.fixed_gain);
+    yk_fe_t *fe = calloc(1, sizeof(*fe));
+    yk_fe_init(fe, &YK_MICS_TIKPAL_R1_16K, &cfg);
+    yk_agc_t agc;
+    yk_limiter_t lim;
+    yk_agc_init(&agc, 0.02f, cfg.agc_target_dbfs, cfg.agc_min_db, cfg.agc_max_db, cfg.agc_up_db_s, cfg.agc_down_db_s);
+    yk_limiter_init(&lim, 16000, cfg.limit_dbfs, cfg.limit_release_ms);
+    bool same = true;
+    for (int i = 0; i < N; i += CHUNK) {
+        const int speech = (i / CHUNK) % 3 != 0;
+        yk_fe_finish(fe, a + i, CHUNK, speech, pa + i);
+        yk_agc_run(&agc, b + i, CHUNK, speech);
+        yk_limiter_run(&lim, b + i, CHUNK);
+        yk_to_pcm16(b + i, pb + i, CHUNK);
+    }
+    for (int i = 0; i < N; i++) same = same && a[i] == b[i] && pa[i] == pb[i];
+    CHECK(same);
+    // fixed_gain +12 dB, release 800 ms (yaykit_audio's YK_AUDIO_FIXED_*): a quiet voice comes out 12 dB up, from its
+    // first sample to its last, speech or not (no gain riding on it).
+    cfg.fixed_gain = true;
+    cfg.fixed_gain_db = 12;
+    cfg.limit_release_ms = 800;
+    yk_fe_init(fe, &YK_MICS_TIKPAL_R1_16K, &cfg);
+    for (int i = 0; i < N; i++) a[i] = 0.01f * sinf((float)(2 * PI * 300 * i / 16000));
+    for (int i = 0; i < N; i += CHUNK) yk_fe_finish(fe, a + i, CHUNK, (i / CHUNK) % 2, NULL);
+    const float first = rms(a, 1600), last = rms(a + N - 1600, 1600);
+    CHECK(fabsf(db(first) - (db(0.01f / sqrtf(2)) + 12)) < 0.1f);
+    CHECK(fabsf(db(last) - db(first)) < 0.05f);
+    // A shout (−6 dBFS, +12 is past full scale) is held under −1 dBFS; after it the limiter lets go slowly: 300 ms on a
+    // quiet voice is still held down (800 ms), where the automatic gain's 100 ms had let go.
+    float peak = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        yk_fe_config_for(YK_AUDIO_PUSH_TO_TALK, &cfg);
+        cfg.fixed_gain = true;
+        cfg.fixed_gain_db = 12;
+        if (!pass) cfg.limit_release_ms = 800;
+        yk_fe_init(fe, &YK_MICS_TIKPAL_R1_16K, &cfg);
+        for (int i = 0; i < N; i++) a[i] = (i < 3200 ? 0.5f : 0.01f) * sinf((float)(2 * PI * 300 * i / 16000));
+        for (int i = 0; i < N; i += CHUNK) yk_fe_finish(fe, a + i, CHUNK, 1, NULL);
+        for (int i = 0; i < 3200; i++) peak = fabsf(a[i]) > peak ? fabsf(a[i]) : peak;
+        const float after = db(rms(a + 3200 + 4800, 800)), want = db(0.01f / sqrtf(2)) + 12;
+        if (!pass) CHECK(after < want - 3);       // 800 ms: still held down 300 ms on
+        else CHECK(fabsf(after - want) < 0.5f);  // 100 ms: let go by then
+    }
+    CHECK(peak <= powf(10, -1 / 20.0f) + 1e-6f);
+    free(fe);
+}
+
 static void put32(uint8_t *p, uint32_t v) { p[0] = v, p[1] = v >> 8, p[2] = v >> 16, p[3] = v >> 24; }
 
 /** A packed model file as movemodel.py writes it: two models (nsnet2 with 2 files, vadnet with 1). */
@@ -383,6 +441,7 @@ int main(void) {
     test_agc_limiter_gate();
     test_pipeline();
     test_pipeline_16k();
+    test_fixed_gain();
     test_srmodels();
     printf("yaykit_audio host tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

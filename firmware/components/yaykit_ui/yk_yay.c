@@ -13,6 +13,8 @@
 // A figure (yk_yay_figure, a buddy's pack) is the other way: its pictures come out of the pack through the same cache, and
 // the eyes and the mouth are small blocks of the picture's own palette, pasted at (x, y). Colours are baked in, so there
 // is no skin and no ink here. Without one nothing below changes: `fg` stays NULL and Pip goes the way he always went.
+// On YK_YAY_TRANSPARENT (Yay 0.3's photo face: the buddy over the picture) the picture is RGB565A8 as Pip's is, and the
+// blocks too, their alpha the palette's: 3 bytes a pixel in PSRAM where the opaque ones take 2.
 //
 // YAY_ART_PACKED (CONFIG_YK_UI_PIP_BUILTIN off, Yay from 0.1.18): the image has Pip's greet_132 only, and every pose is
 // drawn as it until Pip's pack is hung (yk_yay_pip); then Pip's pictures come from the pack, drawn the way they always
@@ -69,8 +71,8 @@ typedef struct {
     uint8_t alpha[256];
     lv_obj_t *patch[PATCHES];
     lv_image_dsc_t dsc[PATCHES];
-    uint16_t *px[PATCHES];        // the pasted block as RGB565
-    uint32_t cap[PATCHES];        // pixels px has room for
+    uint16_t *px[PATCHES];        // the pasted block as RGB565 (RGB565A8 on a transparent paper)
+    uint32_t cap[PATCHES];        // bytes px has room for
     const uint8_t *shown[PATCHES];  // the patch it shows now; NULL hidden
 } figure_t;
 
@@ -271,8 +273,11 @@ static void patch_show(yk_yay_t *y, int i, const yk_figure_patch_t *p) {
     }
     if (g->shown[i] == p->indices) return;
     const uint32_t n = (uint32_t)p->w * p->h;
-    if (n > g->cap[i]) {
-        uint16_t *px = heap_caps_malloc(n * 2, MALLOC_CAP_SPIRAM);
+    // Over a paper: RGB565, blended over it. Transparent: RGB565A8, the colour plane then the alpha plane, as decoded().
+    const bool clear = y->paper == YK_YAY_TRANSPARENT;
+    const uint32_t bytes = n * (clear ? 3u : 2u);
+    if (bytes > g->cap[i]) {
+        uint16_t *px = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
         if (!px) {
             ESP_LOGE(TAG, "no PSRAM for a %ux%u patch", (unsigned)p->w, (unsigned)p->h);
             lv_obj_set_hidden(o, true);
@@ -281,12 +286,17 @@ static void patch_show(yk_yay_t *y, int i, const yk_figure_patch_t *p) {
         }
         heap_caps_free(g->px[i]);
         g->px[i] = px;
-        g->cap[i] = n;
+        g->cap[i] = bytes;
     }
     for (uint32_t k = 0; k < n; k++) g->px[i][k] = g->rgb[p->indices[k]];
+    if (clear) {
+        uint8_t *a = (uint8_t *)g->px[i] + 2u * n;
+        for (uint32_t k = 0; k < n; k++) a[k] = g->alpha[p->indices[k]];
+    }
     g->dsc[i] = (lv_image_dsc_t){
-        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = p->w, .h = p->h, .stride = p->w * 2u},
-        .data_size = n * 2,
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = clear ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565,
+                   .w = p->w, .h = p->h, .stride = p->w * 2u},
+        .data_size = bytes,
         .data = (const uint8_t *)g->px[i],
     };
     lv_image_set_src(o, &g->dsc[i]);
@@ -726,7 +736,7 @@ static bool figure_make(yk_yay_t *y) {
 }
 
 bool yk_yay_figure(yk_yay_t *y, const yk_figure_t *figure) {
-    if (!y || (figure && (y->paper == YK_YAY_TRANSPARENT || !figure_make(y)))) return false;
+    if (!y || (figure && !figure_make(y))) return false;  // a transparent paper too (Yay 0.3: over the photo face)
     const figure_t *was = figure_of(y);
     if (!was && !figure) return true;
     const uint8_t *from = was ? was->f.data : NULL, *to = was ? was->f.data + was->f.bytes : NULL;
@@ -769,7 +779,8 @@ const yk_figure_t *yk_yay_buddy_pack(int buddy);
 bool yk_yay_buddy(yk_yay_t *y, int buddy) {
     if (!y) return false;
     buddy = yk_yay_buddy_resolve(buddy);
-    // On a transparent paper no pack draws: it is not read for nothing (630 KB, a tenth of a second).
+    // On a transparent paper an extension's Yay stays Pip, its pack not read (630 KB, a tenth of a second), as before
+    // packs could draw there: Yay itself hangs its pack with yk_yay_figure (Yay 0.3's photo face).
     const yk_figure_t *f = buddy == YK_BUDDY_PIP || y->paper == YK_YAY_TRANSPARENT ? NULL : yk_yay_buddy_pack(buddy);
     if (f && yk_yay_figure(y, f)) return true;
     yk_yay_figure(y, NULL);  // Pip, who is always there

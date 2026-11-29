@@ -368,12 +368,12 @@ Read the store material, `app.json` and the approved capabilities, and check the
 - **Fine**: only what the app does.
 - **How to fix**: remove them.
 
-### S-07 suggest: other names for the hardware
+### S-07 suggest: other names for the hardware, and the buddy's name
 
-- **What to check**: the hardware is Tikpal Voice in all four languages. Machines already return "round screen" and 圆屏; this rule is for the other names they cannot catch.
-- **Not allowed**: "watch", "little screen", "Yay device", "the gadget".
-- **Fine**: "Tap on Tikpal Voice to start".
-- **How to fix**: call it Tikpal Voice throughout.
+- **What to check**: the hardware is Tikpal Voice in all four languages. Machines already return "round screen" and 圆屏; this rule is for the other names they cannot catch. The buddy is no longer called Yay either: the one on Tikpal Voice who listens and talks is "your buddy" in store texts (伙伴 in Chinese, バディ in Japanese, tu compañero in Spanish), or just write Tikpal Voice.
+- **Not allowed**: "watch", "little screen", "Yay device", "the gadget"; "Yay says it in the other person's language", "tells Yay how many times you knocked".
+- **Fine**: "Tap on Tikpal Voice to start"; "Tikpal Voice says it in the other person's language", "tells your buddy how many times you knocked".
+- **How to fix**: call the hardware Tikpal Voice throughout, and the buddy your buddy.
 
 ### S-08 suggest: screenshots, category, translations
 
@@ -399,3 +399,4 @@ Read the store material, `app.json` and the approved capabilities, and check the
 - **2026-11-16**: F-08's main-firmware-only vibration hooks gain `yk_haptic_metering()` (the main firmware's electronic badge vibrating while the microphones only read the level): an app may not call it; `./kit check` and the machine review return it.
 - **2026-11-17**: F-05 adds a line (from kit 1.11): an app does not call `yk_ui_screen_taps()` (`yaykit_app`'s, for the double tap on the screen that opens the app ring); `./kit check` and the machine review return it. For that double tap, set `double_tap_ring`.
 - **2026-11-22**: F-08 adds a line: the functions of `yaykit_account.h` that look after the binding (`yk_account_command()`, `yk_account_release()`, `yk_account_unbound_by_server()` and the like) are the Tikpal main firmware's alone, and an app calling them could clear the device's binding or put it under another account; the machine review returns them, whichever kit the app was built with.
+- **2026-11-27**: S-07 adds the buddy's name: the buddy is no longer called Yay; store texts say "your buddy" or Tikpal Voice. A suggestion: never a reason to return a version.

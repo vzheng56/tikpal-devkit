@@ -34,6 +34,7 @@
 #include "yk_region.h"
 #include "yk_talk_setting.h"
 #include "yk_talk_setup.h"
+#include "yk_voice_consent.h"
 
 static const char *TAG = "yk_talk";
 
@@ -51,7 +52,7 @@ typedef struct {
     int64_t at_ms;  // keys: yaykit_key's at_ms (a delayed TAP's is its own press's end)
 } input_t;
 
-typedef enum { Q_SRV, Q_NET, Q_AUDIO, Q_ACTION, Q_MSG } q_kind_t;
+typedef enum { Q_SRV, Q_NET, Q_AUDIO, Q_ACTION, Q_MSG, Q_VOICE } q_kind_t;
 typedef struct {
     q_kind_t kind;
     yk_tsm_input_type_t in;  // Q_SRV, Q_NET
@@ -86,6 +87,9 @@ static struct {
     volatile bool held;
     volatile bool going_home;  // app.home: leaving for Yay because the phone asked (the app's wrap-up reads it)
     volatile bool not_added;   // the production session, the device not added: no connection (yk_talk_not_added)
+    // 两套部署 · 语音同意, 设备从源头不发: a turn of the user's held back here for want of voice consent (yk_voice_consent.h),
+    // nothing of it sent; it ends as the platform would end it (refuse_held), outside feed(). "" none.
+    char refused[YK_TALK_TURN_LEN + 1];
 #if CONFIG_YAY_DEV
     char dev_say[256];  // `yay say`: the words it stands for, sent as dev.say to a development server
 #endif
@@ -296,6 +300,10 @@ static void on_message(const yk_srv_msg_t *m, void *ctx) {
         q->mute = m->mute;
         q->seconds = m->seconds;
         break;
+    case YK_SRV_CONSENT_VOICE:  // agreed or withdrawn now (kept by yaykit_session already): withdrawn stops a turn
+        q->kind = Q_VOICE;
+        q->level = m->voice_consent;
+        break;
     case YK_SRV_PRACTICE_TURN:
         // Through the queue, after the turn's lines before it, and only while its turn is open (yk_tsm_takes_message).
         q->kind = Q_MSG;
@@ -438,6 +446,11 @@ static void apply(const yk_tsm_fx_t *f, const q_item_t *q) {
         }
 #endif
         T.muted[0] = 0;  // a new turn: nothing of the one before
+        if (yk_voice_consent_denied()) {  // 两套部署 · 语音同意: no listen.start, not one packet (refuse_held ends it)
+            copy(T.refused, sizeof(T.refused), f->turn);
+            printf("YK_TALK turn id=%s stage=held_back consent=voice\n", f->turn);
+            break;
+        }
         yk_talk_mic_stream(f->turn, &SESSION_SINK);
         printf("YK_TALK turn id=%s stage=listening\n", f->turn);
         mem_line("listen");  // the microphones open, before the turn's audio and reply
@@ -602,6 +615,32 @@ static void handle_input(const input_t *in) {
     feed(map[in->type], NULL, in->at_ms);
 }
 
+/** 两套部署 · 语音同意: the turn held back (T.refused) ends as the platform ends one it does not take for want of voice
+ *  consent: YK_TALK_VOICE_CONSENT (V3), the app's shared notice, the microphones closed. In the loop, outside feed(). */
+static void refuse_held(void) {
+    if (!T.refused[0]) return;
+    q_item_t *e = heap_caps_calloc(1, sizeof(*e), MALLOC_CAP_SPIRAM);
+    if (!e) return;  // the next tick
+    e->kind = Q_SRV;
+    e->credits = -1;
+    copy(e->turn, sizeof(e->turn), T.refused);
+    copy(e->code, sizeof(e->code), "OPERATION_NOT_ALLOWED");
+    e->consent = YK_PROTO_CONSENT_VOICE;
+    T.refused[0] = 0;
+    feed(YK_TSM_ERROR, e, now_ms());
+    heap_caps_free(e);
+}
+
+/** consent.voice: withdrawn while the user holds to talk: stopped now, listen.cancel for what went (the session sends no
+ *  more of it already), then as a turn refused. Agreed: nothing to do, the next hold goes. */
+static void voice_said(bool allowed) {
+    printf("YK_TALK consent.voice allowed=%d state=%s\n", allowed, yk_talk_state_name(T.sm.state));
+    if (allowed || T.sm.state != YK_TALK_LISTENING || yk_tsm_server_turn(T.sm.turn)) return;
+    yk_talk_mic_cancel();
+    copy(T.refused, sizeof(T.refused), T.sm.turn);
+    refuse_held();
+}
+
 static void tell_message(const yk_srv_msg_t *msg) {
     yk_talk_event_t ev = {.type = YK_TALK_EV_MESSAGE, .turn = msg->turn, .msg = msg};
     emit(&ev);
@@ -621,6 +660,7 @@ static void handle(q_item_t *q) {
         if (T.sm.speaking && !T.speak_ended) yk_talk_play_opus(q->packet, q->bytes);
         break;
     case Q_ACTION: do_action(q); break;
+    case Q_VOICE: voice_said(q->level == 1); break;
     }
     if (q->msg) {
         yk_proto_free(q->msg);
@@ -630,6 +670,7 @@ static void handle(q_item_t *q) {
 }
 
 static void tick(void) {
+    refuse_held();
     feed(YK_TSM_TICK, NULL, now_ms());
     // Played out: the end went through the playback task and the speaker is quiet.
     if (T.sm.speaking && T.speak_ended && yk_talk_play_done()) feed(YK_TSM_SPEAK_DONE, NULL, now_ms());

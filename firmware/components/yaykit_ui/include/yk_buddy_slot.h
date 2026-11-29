@@ -28,10 +28,12 @@ typedef enum {
     YK_BUDDY_MOTE = 3,
     YK_BUDDY_DIAL = 4,
     YK_BUDDY_BLOOM = 5,
+    YK_BUDDY_OWN = 6,  // Yay 0.3: the account's own buddy, made from a photo (BOARD_BUDDY_OWN); its pack's figure is "own"
 } yk_buddy_t;
 #define YK_BUDDY_ID 16  // a buddy's name with its terminator; YK_FIGURE_NAME, a figure's name in a pack
 
-/** "pip", "mote", "dial", "bloom" (buddySchema) for a YK_PREF_BUDDY value; anything else is Pip, as it reads. */
+/** "pip", "mote", "dial", "bloom" (buddySchema), "own" (Yay 0.3) for a YK_PREF_BUDDY value; anything else is Pip, as
+ *  it reads. */
 const char *yk_buddy_id(int buddy);
 /** And back: -1 for one this firmware does not know (YK_BUDDY_CURRENT's value: one it cannot name is drawn as the
  *  current buddy). */
@@ -52,7 +54,10 @@ int yk_buddy_from_id(const char *id);
 #define YK_BUDDY_SLOT_BYTES 0xA0000u
 #define YK_BUDDY_SECTOR 4096u
 #define YK_BUDDY_PACK_AT YK_BUDDY_SECTOR  // in a slot
-#define YK_BUDDY_PACK_MAX 643072u         // BUDDY_PACK_MAX_BYTES
+// The largest pack a slot takes, the slot less its head's sector: OWN_BUDDY_PACK_MAX_BYTES (device.ts, Yay 0.3; the
+// four's stay within BUDDY_PACK_MAX_BYTES, 643,072, the platform's to keep). The one number every limit on a pack is
+// (yk_figure.h, yk_proto.h, yay_tf.h: 固件总策划 11-23 on #2883, BOSS-2's word pending).
+#define YK_BUDDY_PACK_MAX 651264u
 #define YK_BUDDY_HEAD 68
 #define YK_BUDDY_PIP_AT 0x240000u  // Pip's place: the slots end before it
 

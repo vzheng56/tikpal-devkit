@@ -32,7 +32,12 @@ permissions:
 jobs:
   rebuild:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.5.5
+    # 11-24 on: GitHub's ubuntu-26.04 image 20261116.202 leaves about 1 GB free once the IDF container is pulled, and an
+    # app's own Check (the same build) ran the runner out of disk. Big host directories a rebuild never uses are handed
+    # to the container and emptied first, before anything of the app is here; the image built is the same either way.
+    container:
+      image: espressif/idf:v5.5.5
+      options: -v /usr/local/lib/android:/host-free/android -v /usr/local/.ghcup:/host-free/ghcup -v /opt/ghc:/host-free/ghc -v /usr/share/dotnet:/host-free/dotnet
     timeout-minutes: 40
     env:
       REPO: ${{ inputs.repository }}
@@ -41,6 +46,11 @@ jobs:
       KIT_URL: https://github.com/vzheng56/tikpal-devkit
       KIT_URL_OLD: https://github.com/vzheng56/yaykit-devkit
     steps:
+      - name: Disk space (empty the host directories this rebuild never uses)
+        run: |
+          df -h /
+          rm -rf /host-free/android/* /host-free/ghcup/* /host-free/ghc/* /host-free/dotnet/*
+          df -h /
       # The sealing tool and the key from this repository as the workflow runs it, before anything of the app is here.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:

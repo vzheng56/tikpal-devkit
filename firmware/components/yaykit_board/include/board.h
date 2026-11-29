@@ -78,6 +78,11 @@ lv_indev_t *board_touch_indev(void);
  * average of the last readings, 1 at most a reading 10 s apart, only up while plugged in and only down on the
  * battery, 100 only once the chip says full. Each firmware smooths from its own start. ESP_ERR_NOT_FOUND when no
  * voltage could be read at all. */
+/* The lowest the deep sleep may come (项目总策划 11-26): the percent curve's 3.55 V point. A firmware that sleeps at
+ * BOARD_BATTERY_FLOOR_PCT or more sleeps at 3.55 V or more (Yay's YAY_POWER_EMPTY, an app's YK_POWER_EMPTY assert it);
+ * yaykit_board pins these to its curve. */
+#define BOARD_BATTERY_FLOOR_MV 3550
+#define BOARD_BATTERY_FLOOR_PCT 2
 typedef enum {  /* the order of yk_board_batt_state_t */
     BOARD_BATTERY_DISCHARGING,  /* on the battery */
     BOARD_BATTERY_CHARGING,     /* plugged in, charging (or its first minute) */
@@ -87,7 +92,7 @@ typedef enum {  /* the order of yk_board_batt_state_t */
 } board_battery_state_t;
 typedef enum { BOARD_BATTERY_FAULT_NONE, BOARD_BATTERY_FAULT_NO_RISE } board_battery_fault_t;
 typedef struct {
-    int mv;         /* the cell, averaged over 8 ADC reads */
+    int mv;         /* the cell, averaged over 8 ADC reads (times cal_k from Yay 0.3) */
     int percent;    /* the number to show: smoothed, 99 at most until full; -1 when unknown */
     int status;     /* SW6106 0x11 as read (-1 when that read failed), for diagnostics (0x06 before 0.1.14) */
     bool usb;       /* external power present */
@@ -95,18 +100,38 @@ typedef struct {
     /* Added in Yay 0.1.14 (the fields above keep their names; their values are the chip's now). */
     int level;      /* this reading straight from the voltage, not smoothed or capped: the battery guards use it */
     board_battery_state_t state;
-    bool low;       /* charging below 3.3 V: show 「电量很低，正在充电」, not a number */
-    board_battery_fault_t fault;  /* plugged in 30 min and still below 3.3 V: told once a plugging */
+    bool low;       /* charging and the number would be 0 % (under 1 %: 3.50 V and under with the charging rise taken
+                       off, Yay 0.3): show 「电量很低，正在充电」, not a number. 3.3 V raw before 0.3 */
+    board_battery_fault_t fault;  /* plugged in 30 min and the raw reading still below 3.3 V: told once a plugging */
     int chip_mv;    /* the SW6106's own voltage reading, on USB only; -1 not read */
     int charge_ma;  /* the charge current it measures, on USB only; -1 not read */
+    /* Added in Yay 0.3: the ADC's calibration against the SW6106 that `mv` is multiplied by, in 10000 parts (10000:
+     * never calibrated; yk_board_logic.h YK_BOARD_CAL_*). */
+    int cal_k;
 } board_battery_t;
 esp_err_t board_battery(board_battery_t *out);
+/* The ADC's calibration in use (Yay 0.3), in 10000 parts: 10000 until a plugging gave one (kept in NVS yk_board). */
+int board_battery_cal_k(void);
+/* Whether a new calibration is written to NVS (off by default): Yay turns it on at its start, after NVS is up; an
+ * extension leaves it off, reads the kept one and uses this plugging's in memory only. board_battery() writes on its
+ * caller's task, outside its lock, at most once a plugging. */
+void board_battery_cal_store(bool on);
 /* The status report's words: "discharging", "charging", "full", "stopped", "unknown"; "no_rise" (NULL: no fault). */
 const char *board_battery_state_name(board_battery_state_t state);
 const char *board_battery_fault_name(board_battery_fault_t fault);
 /* Development (yay battery fake): mv > 0 stands in for the cell's voltage, and with chip false the SW6106 is taken
  * as not answering. board_battery_test(0, true) is back to real readings. */
 void board_battery_test(int mv, bool chip);
+/* The table's number for a voltage, as it is (not smoothed, no charging rise taken off): yk_board_logic.h's curve
+ * (added in Yay 0.3, for the bench's discharge log). */
+int board_battery_percent_of(int mv);
+/* The SW6106 as the bench's discharge log reads it (added in Yay 0.3, 固件总策划 11-26), each -1 when not read: 0x11 its
+ * state (bit 4 the charger on), its own cell voltage (0x14/0x15; it reads 0 on the battery: -1 then), its charge and
+ * discharge currents (0x17-0x19). Read only. ESP_ERR_NOT_FOUND: nothing answered. */
+typedef struct {
+    int reg11, chip_mv, ichg_ma, idis_ma;
+} board_battery_chip_t;
+esp_err_t board_battery_chip(board_battery_chip_t *out);
 /* Development: the SW6106's registers 0x00..0x3F as read (nothing written), to find what plugging in changes. A
  * register that did not answer reads 0xFF. Prints the start's YK_BOARD_CHARGE line again: the USB console is
  * usually not back yet when board_init() first prints it. */
@@ -165,9 +190,21 @@ esp_err_t board_pref_set_screen_off_s(int seconds); /* 0 or 15..3600 */
 #define BOARD_BUDDY_MOTE 3
 #define BOARD_BUDDY_DIAL 4
 #define BOARD_BUDDY_BLOOM 5
+/* Yay 0.3: a buddy the account made from a photo (BOARD_BUDDY_OWN). Which one is the main firmware's own to keep; an app
+ * that does not know 6 reads it as Pip, as the rule above says, and draws Pip (2026-11-20 表盘和我的伙伴-开发 5.3). */
+#define BOARD_BUDDY_OWN 6
 #define BOARD_PREF_BUDDY_DEFAULT BOARD_BUDDY_YAY
 int       board_pref_buddy(void);                   /* BOARD_BUDDY_*; missing or unknown: BOARD_BUDDY_YAY */
 esp_err_t board_pref_set_buddy(int buddy);          /* the main firmware's; unknown values are stored as Pip */
+/* The buddy's name as the account gave it (Yay 0.3, key `buddy_name`): true when there is one;
+ * false and "" for none (its own name: Pip, Mote…). The main firmware's: it writes it with the buddy (NULL or "" erases
+ * it) and shows it; apps keep the buddy's own name (yk_ui_buddy_name(): an app draws Pip for one's own buddy, and its
+ * layout holds Pip, Mote, Dial and Bloom, 固件总策划 11-24 on #3116). A stored one that is not a name
+ * (yk_board_buddy_name_ok) reads as none.
+ * Into `out`, BOARD_BUDDY_NAME_BYTES + 1 bytes. */
+#define BOARD_BUDDY_NAME_BYTES 24                     /* device.ts BUDDY_SET_NAME_BYTES */
+bool      board_pref_buddy_name(char out[BOARD_BUDDY_NAME_BYTES + 1]);
+esp_err_t board_pref_set_buddy_name(const char *name);
 /* The accent's colourway (Yay 0.1.19 开发文档 4.7, YK_PREF_COLORWAY): key `colorway`, a u8 in the order of the
  * platform's COLORWAYS (packages/contracts buddy.ts, only added to). The main firmware writes the account's
  * (hello.ok owner.colorway, colorway.set); apps only read it, through yaykit_ui's yk_accent(). Missing, or one this build

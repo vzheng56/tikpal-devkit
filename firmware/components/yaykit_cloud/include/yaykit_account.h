@@ -41,7 +41,12 @@ esp_err_t yk_account_init(const yk_account_config_t *config);
 
 yk_account_state_t yk_account_state(void);
 const char *yk_account_state_name(void);
-/** After YK_ACCOUNT_FAILED: DEVICE_OWNED_BY_OTHER, CLAIM_INVALID, NO_WIFI, LINK or NETWORK. "" otherwise. */
+/** After YK_ACCOUNT_FAILED: DEVICE_OWNED_BY_OTHER, CLAIM_INVALID, NO_WIFI, LINK, NETWORK or APP_NOT_ENABLED. "" otherwise.
+ *  The yk-info `account.error`, the contract's YK_INFO_ACCOUNT_ERRORS (packages/contracts/src/deployments.ts) in its order;
+ *  new codes go after them. From the activation's answer: a 5xx, or one with no code it knows, is NETWORK;
+ *  DEVICE_OWNED_BY_OTHER as it came; a 403 APP_NOT_ENABLED (this side has not opened the app yet: the claim is right, a new
+ *  one would fare the same) is APP_NOT_ENABLED, from 11-23 (CLAIM_INVALID before); any other is CLAIM_INVALID. An app
+ *  that does not know a code takes it as an ordinary failure. */
 const char *yk_account_error(void);
 /** The owner's nickname as the cloud last reported it; "" when unknown. Never the email. */
 void yk_account_nickname(char *out, size_t size);

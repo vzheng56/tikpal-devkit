@@ -50,6 +50,46 @@ typedef enum {
     YK_STR_YAYKIT_BATTERY_NOT_CHARGING,
     /* yaykit.battery.percent: On the round screen (Tikpal Voice), On the round screen, the battery and its percent: Settings > Updates when too low to update, and the old status sheet. percent: whole percent. */
     YK_STR_YAYKIT_BATTERY_PERCENT,
+    /* yaykit.face.date: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day and the weekday. date: yaykit.face.day.* (Nov 24); weekday: yaykit.face.weekday.* (Tue). */
+    YK_STR_YAYKIT_FACE_DATE,
+    /* yaykit.face.day.apr: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 4, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_APR,
+    /* yaykit.face.day.aug: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 8, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_AUG,
+    /* yaykit.face.day.dec: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 12, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_DEC,
+    /* yaykit.face.day.feb: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 2, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_FEB,
+    /* yaykit.face.day.jan: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 1, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_JAN,
+    /* yaykit.face.day.jul: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 7, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_JUL,
+    /* yaykit.face.day.jun: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 6, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_JUN,
+    /* yaykit.face.day.mar: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 3, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_MAR,
+    /* yaykit.face.day.may: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 5, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_MAY,
+    /* yaykit.face.day.nov: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 11, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_NOV,
+    /* yaykit.face.day.oct: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 10, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_OCT,
+    /* yaykit.face.day.sep: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 9, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
+    YK_STR_YAYKIT_FACE_DAY_SEP,
+    /* yaykit.face.weekday.fri: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the weekday, short, as yaykit.face.date's weekday. */
+    YK_STR_YAYKIT_FACE_WEEKDAY_FRI,
+    /* yaykit.face.weekday.mon: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the weekday, short, as yaykit.face.date's weekday. */
+    YK_STR_YAYKIT_FACE_WEEKDAY_MON,
+    /* yaykit.face.weekday.sat: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the weekday, short, as yaykit.face.date's weekday. */
+    YK_STR_YAYKIT_FACE_WEEKDAY_SAT,
+    /* yaykit.face.weekday.sun: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the weekday, short, as yaykit.face.date's weekday. */
+    YK_STR_YAYKIT_FACE_WEEKDAY_SUN,
+    /* yaykit.face.weekday.thu: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the weekday, short, as yaykit.face.date's weekday. */
+    YK_STR_YAYKIT_FACE_WEEKDAY_THU,
+    /* yaykit.face.weekday.tue: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the weekday, short, as yaykit.face.date's weekday. */
+    YK_STR_YAYKIT_FACE_WEEKDAY_TUE,
+    /* yaykit.face.weekday.wed: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the weekday, short, as yaykit.face.date's weekday. */
+    YK_STR_YAYKIT_FACE_WEEKDAY_WED,
     /* yaykit.find.found: Find my Tikpal on the round screen: shown for 1.5 s (24 px) once someone tapped the screen or pressed the side button to stop the ringing. The buddy says it, glad, as me. */
     YK_STR_YAYKIT_FIND_FOUND,
     /* yaykit.find.here: Find my Tikpal on the round screen: the big line (24 px) under the buddy while it rings because the owner tapped Ring in the app. The buddy says it, as I. One line inside the safe circle. */
@@ -116,6 +156,10 @@ typedef enum {
     YK_STR_YAYKIT_HOME_CONNECTING,
     /* yaykit.home.didNotStart: On the round screen (Tikpal Voice), Yay's home screen, and the recovery: an app kept crashing at start and was sent back. app: its name. */
     YK_STR_YAYKIT_HOME_DID_NOT_START,
+    /* yaykit.home.heldLeft: On the round screen (Tikpal Voice), Yay's home screen (F-1156): the side key is held to talk, and one press takes a minute at most. In its last 10 seconds the hint line under the words counts down what is left, 10 to 1, while the person goes on talking; at the minute yaykit.home.heldMax follows. Calm, not an alarm. n: whole seconds left. */
+    YK_STR_YAYKIT_HOME_HELD_LEFT,
+    /* yaykit.home.heldMax: On the round screen (Tikpal Voice), Yay's home screen (F-1156): the side key was held a whole minute, the most one press takes, so what was said went as if let go while the person may still be talking. The hint line under the words for about 3 s, while Yay thinks, notes it (no network) or starts to answer. Plain, not a warning. The same words as error.AUDIO_TOO_LONG in the App (BOSS-2 11-23: one way to say it on both); keep the two the same. */
+    YK_STR_YAYKIT_HOME_HELD_MAX,
     /* yaykit.home.holdToTalk: On the round screen (Tikpal Voice), Yay's home screen, the hint at the bottom while nothing else is going on. */
     YK_STR_YAYKIT_HOME_HOLD_TO_TALK,
     /* yaykit.home.iHeard: On the round screen (Tikpal Voice), Yay's home screen, over the words it heard, while thinking. */
@@ -554,6 +598,8 @@ typedef enum {
     YK_STR_YAYKIT_RESET_TITLE,
     /* yaykit.saver.button: On the round screen (Tikpal Voice), Settings > Brightness, the screensaver's button. time: 30 s, 1 min or 5 min, from yaykit.settings.seconds or .minutes. */
     YK_STR_YAYKIT_SAVER_BUTTON,
+    /* yaykit.saver.dimButton: Round screen (yaykit_strings, Yay 0.3 表盘). Settings > Brightness, the button for when the clock face dims (yaykit.saver.button, the screensaver's, before 0.3). time: 30 s, 1 min or 5 min, from yaykit.settings.seconds or .minutes. */
+    YK_STR_YAYKIT_SAVER_DIM_BUTTON,
     /* yaykit.saver.note: On the round screen (Tikpal Voice), Settings > Brightness, under the screensaver's button. */
     YK_STR_YAYKIT_SAVER_NOTE,
     /* yaykit.settings.about: The settings ring on the round screen (Tikpal Voice), swiped in from the right of the main screen: a place under More. */
@@ -580,6 +626,10 @@ typedef enum {
     YK_STR_YAYKIT_SETTINGS_BRIGHTNESS_CAPPED,
     /* yaykit.settings.center: The settings ring on the round screen (Tikpal Voice), swiped in from the right of the main screen: in its middle, the battery and the Wi-Fi network's name, or Not connected. percent: whole number. network: the name. */
     YK_STR_YAYKIT_SETTINGS_CENTER,
+    /* yaykit.settings.dimAfter: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face page (it was the screensaver's, yaykit.settings.saverAfter before 0.3), the button that steps through how soon the face dims. time: a time as yaykit.settings.seconds or .minutes give it. */
+    YK_STR_YAYKIT_SETTINGS_DIM_AFTER,
+    /* yaykit.settings.face: Round screen (yaykit_strings, Yay 0.3 表盘). The settings ring on the round screen (Tikpal Voice), swiped in from the right of the main screen: the name under the place that was the screensaver's (yaykit.settings.screensaver, which firmware before 0.3 still says). */
+    YK_STR_YAYKIT_SETTINGS_FACE,
     /* yaykit.settings.minutes: A time on the round screen's screen-off dial and screensaver page. n: whole minutes. */
     YK_STR_YAYKIT_SETTINGS_MINUTES,
     /* yaykit.settings.more: The settings ring on the round screen (Tikpal Voice), swiped in from the right of the main screen: the name under its last place, with what is used less. */

@@ -278,7 +278,8 @@ static void test_notices(void) {
     CHECK(yk_notice_spec(99) == yk_notice_spec(YK_NOTICE_NONE));
     // Spec 1 and 9: a notice is at most 8 characters (Chinese). A Latin name is not counted letter by letter (0.1.12:
     // 「回 Tikpal 设置网络」 is 5 characters and a name); instead every notice, in both languages, is one line inside
-    // the safe circle at yk_notice_create()'s default height (18 px, the line box from 342), Latin at 0.5 em.
+    // the safe circle at the line's height (YK_NOTICE_Y: 18 px, the line box 322..348), Latin at 0.5 em
+    // (test_words_fit.c holds them to the font's widths).
     for (int k = 0; k < YK_NOTICE_COUNT; k++) {
         const char *zh = yk_notice_spec(k)->zh;
         if (!zh) continue;
@@ -288,7 +289,7 @@ static void test_notices(void) {
             chars += cp >= 0x2E80;
         }
         CHECK(chars <= YK_NOTICE_MAX_CHARS);
-        const double far = 360 - YK_SIZE_STATUS + YK_SIZE_STATUS * 1.2 - YK_CY, room = 2 * sqrt(200.0 * 200 - far * far);
+        const double far = YK_NOTICE_BOTTOM - YK_CY, room = 2 * sqrt(200.0 * 200 - far * far);
         YK_EACH_LANG(en) {
             double w = 0;
             for (const char *p = yk_notice_text((yk_notice_t)k, en); *p; p += len)

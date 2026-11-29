@@ -253,7 +253,14 @@
         "yk_release_message",
         "yk_send_again",
         "yk_region_store",
-        "yk_region_test_*"
+        "yk_region_test_*",
+        "yk_voice_consent_set",
+        "yk_voice_consent_save",
+        "yk_voice_consent_forget",
+        "yk_voice_consent_load",
+        "yk_voice_consent_token",
+        "yk_voice_consent_recheck_due",
+        "yk_voice_consent_held"
       ],
       "why": {
         "zh": "这是 `yaykit_cloud` 组件里面的函数：设备密钥、签名、令牌和对服务的请求归组件自己，应用只用公开头文件里的接口。",
@@ -694,7 +701,8 @@
       "yk_hbuddy",
       "yk_party",
       "yk_shtest",
-      "yk_selfie"
+      "yk_selfie",
+      "yk_board"
     ],
     "owners": {
       "yk_selfie": "selfie",
@@ -759,12 +767,19 @@
     ]
   },
   "hosts": {
-    "about": "源码里写死的网址：这些是 Tikpal 自己的，不出声；局域网地址拦下；别的外部主机要看。",
+    "about": "源码里写死的网址：这些是 Tikpal 自己的，不出声；局域网地址拦下；别的外部主机要看。照合同 deployments.ts：ownHosts()（海外、国内两边的自家网站，在哪一边审都算自家的），加两边 downloads 的下载主机；自家网站可以带 *. 认子域。合同改了这里跟着改，test_review.py 对着 fixtures/deployments.json 查。",
     "ours": [
       "yaykit.io",
       "*.yaykit.io",
       "tikpal.ai",
       "*.tikpal.ai",
+      "tikpal.cn",
+      "*.tikpal.cn",
+      "tikpal.com.cn",
+      "*.tikpal.com.cn",
+      "withyay.io",
+      "yay.life",
+      "www.yay.life",
       "yay.lettersfromteachers.com",
       "tikpal-desktop.fly.storage.tigris.dev"
     ]

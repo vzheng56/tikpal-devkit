@@ -368,12 +368,12 @@
 - **可以**：只写应用做什么。
 - **怎么改**：删掉。
 
-### S-07 建议：硬件的别的叫法
+### S-07 建议：硬件的别的叫法，伙伴的名字
 
-- **查什么**：硬件在四种语言里都叫 Tikpal Voice。「圆屏」「round screen」机器已经挡了，这里看机器抓不到的别的叫法。
-- **不行**：「手表」「小屏幕」「Yay 设备」「the little screen」。
-- **可以**：「在 Tikpal Voice 上点一下就开始」。
-- **怎么改**：统一叫 Tikpal Voice。
+- **查什么**：硬件在四种语言里都叫 Tikpal Voice。「圆屏」「round screen」机器已经挡了，这里看机器抓不到的别的叫法。伙伴也不再叫 Yay：Tikpal Voice 上会听会说的那位，商店文字里写「伙伴」（英文 your buddy、日文バディ、西文 tu compañero），或者直接写 Tikpal Voice。
+- **不行**：「手表」「小屏幕」「Yay 设备」「the little screen」；「Yay 用对方的语言说出来」「离开时把次数告诉 Yay」。
+- **可以**：「在 Tikpal Voice 上点一下就开始」；「Tikpal Voice 用对方的语言说出来」「离开时把次数告诉伙伴」。
+- **怎么改**：硬件统一叫 Tikpal Voice，伙伴写「伙伴」。
 
 ### S-08 建议：截图、分类、翻译
 
@@ -399,3 +399,4 @@
 - **2026-11-16**：F-08 主固件专用的振动钩子多一个 `yk_haptic_metering()`（主固件的电子吧唧只听麦克风音量时照样振），应用不能调，`./kit check` 和机器审查挡。
 - **2026-11-17**：F-05 加一句（开发包 1.11 起）：应用不调 `yk_ui_screen_taps()`（`yaykit_app` 判双击屏幕开应用环用的），`./kit check` 和机器审查挡；要双击屏幕开应用环，设 `double_tap_ring`。
 - **2026-11-22**：F-08 加一句：`yaykit_account.h` 里管绑定的那几个（`yk_account_command()`、`yk_account_release()`、`yk_account_unbound_by_server()` 这些）只有 Tikpal 主固件用，应用调了能清掉或换掉设备的绑定；机器审查挡，哪一版开发包编的都挡。
+- **2026-11-27**：S-07 加伙伴的名字：伙伴不再叫 Yay，商店文字写「伙伴」或 Tikpal Voice。是建议，不因为这个退回。

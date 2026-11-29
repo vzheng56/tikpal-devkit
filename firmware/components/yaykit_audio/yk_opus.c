@@ -64,6 +64,10 @@ void yk_opus_enc_reset(yk_opus_enc_t *e) {
     esp_opus_enc_reset(e->h);
 }
 
+int yk_opus_enc_set_bitrate(yk_opus_enc_t *e, int bitrate) {
+    return e ? (int)esp_opus_enc_set_bitrate(e->h, bitrate > 0 ? bitrate : 16000) : ESP_AUDIO_ERR_INVALID_PARAMETER;
+}
+
 uint32_t yk_opus_enc_last_us(const yk_opus_enc_t *e) { return e->last_us; }
 size_t yk_opus_enc_bytes(const yk_opus_enc_t *e) { return e->bytes; }
 

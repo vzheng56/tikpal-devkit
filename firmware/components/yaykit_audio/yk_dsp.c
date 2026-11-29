@@ -39,6 +39,53 @@ void yk_biquad_run(yk_biquad_t *f, float *x, size_t n) {
     }
 }
 
+void yk_biquad_settle(yk_biquad_t *f, float x0) {
+    // Transposed direct form II at rest on a constant input: y = H(1)·x0, z2 = b2·x0 − a2·y, z1 = b1·x0 − a1·y + z2.
+    const float den = 1 + f->a1 + f->a2;
+    const float y = den != 0 ? (f->b0 + f->b1 + f->b2) / den * x0 : 0;
+    f->z2 = f->b2 * x0 - f->a2 * y;
+    f->z1 = f->b1 * x0 - f->a1 * y + f->z2;
+}
+
+/** The bilinear transform of a real analog pole at -2π·hz: its z-plane pole. */
+static double bilinear_pole(double rate, double hz) {
+    const double k = 2 * rate, w = 2 * PI_D * hz;
+    return (k - w) / (k + w);
+}
+
+/** |b0 + b1 z^-1 + b2 z^-2| / |1 + a1 z^-1 + a2 z^-2| at z = e^{jw}. */
+static double biquad_mag(double b0, double b1, double b2, double a1, double a2, double w) {
+    const double c1 = cos(w), s1 = sin(w), c2 = cos(2 * w), s2 = sin(2 * w);
+    const double nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+    const double dr = 1 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+    return sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+
+void yk_aweight_init(yk_aweight_t *f, float rate) {
+    // Analog: s^4 / ((s + w1)^2 (s + w2)(s + w3)(s + w4)^2). Four zeros at s = 0 go to z = 1; the two zeros at
+    // infinity the bilinear transform puts at z = -1.
+    const double p1 = bilinear_pole(rate, 20.598997), p2 = bilinear_pole(rate, 107.65265),
+                 p3 = bilinear_pole(rate, 737.86223), p4 = bilinear_pole(rate, 12194.217);
+    const double c[3][5] = {
+        {1, -2, 1, -2 * p1, p1 * p1},
+        {1, -2, 1, -(p2 + p3), p2 * p3},
+        {1, 2, 1, -2 * p4, p4 * p4},
+    };
+    const double w = 2 * PI_D * 1000 / rate;
+    double mag = 1;
+    for (int i = 0; i < 3; i++) mag *= biquad_mag(c[i][0], c[i][1], c[i][2], c[i][3], c[i][4], w);
+    const double g = 1 / mag;  // 0 dB at 1 kHz, all of it on the last stage
+    for (int i = 0; i < 3; i++) {
+        const double k = i == 2 ? g : 1;
+        biquad_set(&f->s[i], (float)(c[i][0] * k), (float)(c[i][1] * k), (float)(c[i][2] * k), 1, (float)c[i][3],
+                   (float)c[i][4]);
+    }
+}
+
+void yk_aweight_run(yk_aweight_t *f, float *x, size_t n) {
+    for (int i = 0; i < 3; i++) yk_biquad_run(&f->s[i], x, n);
+}
+
 static double bessel_i0(double x) {
     double sum = 1, term = 1;
     for (int k = 1; k < 50; k++) {

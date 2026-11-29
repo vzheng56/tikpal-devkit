@@ -16,6 +16,20 @@ void yk_biquad_highpass(yk_biquad_t *f, float rate, float hz, float q);
 /** Low shelf (RBJ cookbook, slope 1). gain_db = 0 passes the signal unchanged. */
 void yk_biquad_lowshelf(yk_biquad_t *f, float rate, float hz, float gain_db);
 void yk_biquad_run(yk_biquad_t *f, float *x, size_t n);
+/** Sets the state as if the input had been x0 forever, so a signal joined in the middle does not start with a step
+ *  (a high-pass then outputs 0 for x0 from the first sample). */
+void yk_biquad_settle(yk_biquad_t *f, float x0);
+
+/** A-weighting (IEC 61672): the analog filter's poles (20.6 Hz twice, 107.7 Hz, 737.9 Hz, 12194 Hz twice) through
+ *  the bilinear transform, as three biquads, 0 dB at 1 kHz. At 16 kHz it is within 0.5 dB of the analog curve up to
+ *  4 kHz and falls short above (−4 dB at 6 kHz), so on white noise it reads about 1.4 dB under an FFT that applies
+ *  the analog curve (0.6 dB on pink). For levels such as "dBFS(A)". */
+typedef struct {
+    yk_biquad_t s[3];
+} yk_aweight_t;
+
+void yk_aweight_init(yk_aweight_t *f, float rate);
+void yk_aweight_run(yk_aweight_t *f, float *x, size_t n);
 
 /** Rational resampler: a Kaiser-windowed sinc evaluated as a polyphase FIR, streaming in any chunk size up to
  *  YK_RS_MAX_IN. Output is delayed by (taps - 1) / 2 samples of the up-sampled rate. */

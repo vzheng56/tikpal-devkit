@@ -71,6 +71,19 @@ esp_err_t yk_wifi_retry_now(const char *why);
  *  30 s, then 60 s). The main firmware's 极简模式 (Yay 0.1.20 开发文档 4.2: 5 minutes, 15 on a low battery), so that a
  *  recorder left without a network does not spend its battery looking. yk_wifi_retry_now() still looks at once. */
 void yk_wifi_set_slow(int s);
+/** A conversation on (`awake`: listening, thinking, replying) or over. Modem sleep (WIFI_PS_MIN_MODEM, as started) makes
+ *  some access points let the station's frames go unanswered for seconds (Yay 0.3: 4 access points, the session's writes
+ *  stopped mid-turn while Wi-Fi stayed associated); while awake it is off (WIFI_PS_NONE), more current for the few
+ *  seconds of a turn; over, on again. Only while Bluetooth is off: with Wi-Fi and Bluetooth both on, ESP-IDF's
+ *  coexistence keeps Wi-Fi in modem sleep (outside Wi-Fi's time slices it sleeps even with WIFI_PS_NONE set, IDF 5.5's
+ *  Wi-Fi guide), and modem sleep is what BLE sharing the radio needs; so never awake beside it. It is the caller who
+ *  knows (the main firmware: yk_link_ble_active(), or the phone link about to start: pairing, the device channel):
+ *  it asks awake only with Bluetooth off, and asks over before Bluetooth starts.
+ *  Ask it every time round, not on a change only: the same ask again changes nothing (each change is logged once,
+ *  YK_WIFI ps=none|min_modem); before yk_wifi_start(), or while it is still starting the radio, nothing is told and the
+ *  next ask is. Called from one task, the main firmware's loop; yk_wifi_start(), on its own task, sets modem sleep at
+ *  the start, and the loop's next ask puts it as asked. A failed esp_wifi_set_ps() is logged once and tried again. */
+void yk_wifi_set_awake(bool awake);
 /** Registers the `wifi` console command. */
 esp_err_t yk_wifi_register_console(void);
 

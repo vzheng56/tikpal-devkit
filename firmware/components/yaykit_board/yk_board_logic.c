@@ -27,8 +27,9 @@ bool yk_board_battery_known(int mv) { return mv >= 2500 && mv <= 4600; }
 int yk_board_battery_percent(int mv) {
     static const struct {
         int mv, pct;
-    } curve[] = {{3300, 0}, {3500, 5}, {3600, 10}, {3700, 25}, {3750, 40}, {3800, 50},
-                 {3850, 60}, {3900, 70}, {4000, 80}, {4100, 90}, {4200, 100}};
+    } curve[] = {{YK_BOARD_BATT_EMPTY_MV, 0}, {YK_BOARD_BATT_FLOOR_MV, YK_BOARD_BATT_FLOOR_PCT}, {3650, 8}, {3700, 14},
+                 {3730, 20}, {3760, 26}, {3790, 32}, {3830, 44}, {3880, 55}, {3950, 67}, {4030, 79}, {4120, 91},
+                 {YK_BOARD_BATT_FULL_MV, 100}};  // the factory's ends (11-26), #3194's points in between, stretched
     const int n = (int)(sizeof(curve) / sizeof(curve[0]));
     if (mv <= curve[0].mv) return 0;
     if (mv >= curve[n - 1].mv) return 100;
@@ -42,6 +43,40 @@ int yk_board_vbat_mv(int pin_mv) { return pin_mv * 2; }
 
 bool yk_board_vbus_present(int pin_mv) { return pin_mv >= 1600; }
 
+bool yk_board_cal_k_ok(int k) { return k >= YK_BOARD_CAL_MIN && k <= YK_BOARD_CAL_MAX; }
+
+bool yk_board_cal_should_write(int stored, int k) {
+    if (!yk_board_cal_k_ok(stored)) stored = YK_BOARD_CAL_ONE;
+    const int d = k > stored ? k - stored : stored - k;
+    return d * 1000 >= stored * YK_BOARD_CAL_WRITE_PERMILLE;
+}
+
+int yk_board_cal_apply(int mv, int k) {
+    if (!yk_board_cal_k_ok(k)) k = YK_BOARD_CAL_ONE;
+    return (int)(((int64_t)mv * k + YK_BOARD_CAL_ONE / 2) / YK_BOARD_CAL_ONE);
+}
+
+yk_board_cal_result_t yk_board_cal_feed(yk_board_cal_t *c, int64_t now_ms, bool usb, int chip_mv, int charge_ma,
+                                        int adc_mv, int *k) {
+    if (usb != c->usb) *c = (yk_board_cal_t){.usb = usb};  // plugged or unplugged: a new plugging's samples
+    if (!usb || c->done) return YK_BOARD_CAL_NONE;
+    const bool in = chip_mv >= YK_BOARD_CAL_LO_MV && chip_mv <= YK_BOARD_CAL_HI_MV && adc_mv >= YK_BOARD_CAL_LO_MV &&
+                    adc_mv <= YK_BOARD_CAL_HI_MV && charge_ma >= 0 && charge_ma <= YK_BOARD_CAL_MAX_MA;
+    if (!in || (c->n && now_ms - c->last_ms < YK_BOARD_CAL_GAP_MS)) return YK_BOARD_CAL_NONE;
+    c->ratio[c->n++] = (int)(((int64_t)chip_mv * YK_BOARD_CAL_ONE + adc_mv / 2) / adc_mv);
+    c->last_ms = now_ms;
+    if (c->n < YK_BOARD_CAL_SAMPLES) return YK_BOARD_CAL_NONE;
+    int s[YK_BOARD_CAL_SAMPLES];
+    for (int i = 0; i < YK_BOARD_CAL_SAMPLES; i++) {  // sorted (insertion: 8 of them)
+        int j = i;
+        for (; j > 0 && s[j - 1] > c->ratio[i]; j--) s[j] = s[j - 1];
+        s[j] = c->ratio[i];
+    }
+    *k = (s[YK_BOARD_CAL_SAMPLES / 2 - 1] + s[YK_BOARD_CAL_SAMPLES / 2] + 1) / 2;
+    c->done = true;
+    return yk_board_cal_k_ok(*k) ? YK_BOARD_CAL_READY : YK_BOARD_CAL_OUT_OF_RANGE;
+}
+
 int yk_board_battery_level(int mv, bool charging) {
     if (!yk_board_battery_known(mv)) return -1;
     if (!charging) return yk_board_battery_percent(mv);
@@ -49,7 +84,7 @@ int yk_board_battery_level(int mv, bool charging) {
     return pct > 99 ? 99 : pct;
 }
 
-bool yk_board_battery_full(int mv) { return mv >= 4150; }
+bool yk_board_battery_full(int mv) { return mv >= YK_BOARD_BATT_TOP_MV; }
 
 void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, int sys) {
     const bool first = !b->started;
@@ -58,6 +93,7 @@ void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, in
         b->plug_ms = now_ms;
         b->off_ms = -1;
         b->full = false;
+        b->top_held = false;
         b->fault = YK_BOARD_BATT_FAULT_NONE;
         b->usb = usb;
         b->started = true;
@@ -74,6 +110,7 @@ void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, in
         b->state = YK_BOARD_BATT_DISCHARGING;
     } else if (sys < 0) {
         b->state = YK_BOARD_BATT_UNKNOWN;  // the chip's timers keep: a missed read is not a change
+        b->top_held = false;  // the top's count wants the chip answering, without a break
     } else {
         const bool on = (sys & YK_SW6106_SYS_CHARGING) != 0;
         if (on) b->off_ms = -1;
@@ -82,6 +119,12 @@ void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, in
         // stopped for a reading first.
         const bool top = mv >= YK_BOARD_BATT_FULL_MV || avg >= YK_BOARD_BATT_FULL_MV;
         if (!on && plugged >= YK_BOARD_BATT_GRACE_MS && top) b->full = true;
+        // Charging at the top a minute without a break: full too (YK_BOARD_BATT_TOP_HOLD_MS).
+        const bool held = on && plugged >= YK_BOARD_BATT_GRACE_MS && mv - YK_BOARD_CHARGE_RISE_MV >= YK_BOARD_BATT_FULL_MV &&
+                          avg - YK_BOARD_CHARGE_RISE_MV >= YK_BOARD_BATT_FULL_MV;
+        if (!held) b->top_held = false;
+        else if (!b->top_held) b->top_held = true, b->top_ms = now_ms;
+        else if (now_ms - b->top_ms >= YK_BOARD_BATT_TOP_HOLD_MS) b->full = true;
         if (b->full) b->state = YK_BOARD_BATT_FULL;
         else if (on || plugged < YK_BOARD_BATT_GRACE_MS || now_ms - b->off_ms < YK_BOARD_BATT_STOP_MS)
             b->state = YK_BOARD_BATT_CHARGING;
@@ -89,8 +132,8 @@ void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, in
     }
     b->charging = b->state == YK_BOARD_BATT_CHARGING ||
                   (b->state == YK_BOARD_BATT_UNKNOWN && !yk_board_battery_full(avg));
-    b->low = b->charging && avg < YK_BOARD_BATT_LOW_MV;
-    if (usb && plugged >= YK_BOARD_BATT_NO_RISE_MS && avg < YK_BOARD_BATT_LOW_MV) b->fault = YK_BOARD_BATT_FAULT_NO_RISE;
+    b->low = b->charging && yk_board_battery_percent(avg - YK_BOARD_CHARGE_RISE_MV) < 1;  // the number's own reckoning
+    if (usb && plugged >= YK_BOARD_BATT_NO_RISE_MS && avg < YK_BOARD_BATT_FAULT_MV) b->fault = YK_BOARD_BATT_FAULT_NO_RISE;
 
     // The guards' number: this reading alone, the charging rise taken off; on the battery, the resting curve as before.
     b->level = yk_board_battery_percent(b->charging ? mv - YK_BOARD_CHARGE_RISE_MV : mv);
@@ -122,6 +165,8 @@ const char *yk_board_batt_fault_name(yk_board_batt_fault_t fault) {
 }
 
 int yk_board_charge_ma(uint8_t reg17, uint8_t reg18) { return (((reg18 & 0x0F) << 8) | reg17) * 25 / 7; }
+
+int yk_board_discharge_ma(uint8_t reg19, uint8_t reg18) { return (((reg18 >> 4) << 8) | reg19) * 25 / 7; }
 
 int yk_board_full_mv(uint8_t reg3b) {
     static const int mv[] = {4200, 4300, 4350, 4400};
@@ -182,7 +227,7 @@ int yk_board_pref_clamp(yk_pref_t which, int v) {
     switch (which) {
     case YK_PREF_VOLUME: return v < 0 ? 0 : v > 10 ? 10 : v;
     case YK_PREF_BRIGHTNESS: return v < 5 ? 5 : v > 100 ? 100 : v;
-    case YK_PREF_BUDDY: return v == 0 || (v >= 3 && v <= 5) ? v : 0;  // not a neighbour: one it does not know is Pip
+    case YK_PREF_BUDDY: return v == 0 || (v >= 3 && v <= 6) ? v : 0;  // not a neighbour: one it does not know is Pip
     case YK_PREF_COLORWAY: return v >= 0 && v <= 4 ? v : 0;  // one a newer firmware wrote: the original here
     default: return v <= 0 ? 0 : v < 15 ? 15 : v > 3600 ? 3600 : v;
     }
@@ -191,6 +236,27 @@ int yk_board_pref_clamp(yk_pref_t which, int v) {
 int yk_board_pref_read(yk_pref_t which, int stored) {
     if (stored < 0) return yk_board_pref_default(which);
     return yk_board_pref_clamp(which, stored) == stored ? stored : yk_board_pref_default(which);
+}
+
+bool yk_board_buddy_name_ok(const char *name) {
+    if (!name || !name[0]) return false;
+    const unsigned char *p = (const unsigned char *)name;
+    size_t n = 0;
+    while (p[n]) {
+        const unsigned c = p[n];
+        int more = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+        if (more < 0 || c < 0x20 || c == 0x7F || (c >= 0xC0 && c < 0xC2) || c > 0xF4) return false;  // no control, no overlong
+        uint32_t cp = more ? c & (0x3F >> more) : c;
+        for (int k = 1; k <= more; k++) {
+            if ((p[n + k] & 0xC0) != 0x80) return false;  // a cut or a stray byte (a terminator here too)
+            cp = cp << 6 | (p[n + k] & 0x3F);
+        }
+        if ((more == 2 && (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))) || (more == 3 && (cp < 0x10000 || cp > 0x10FFFF)))
+            return false;  // overlong, a surrogate, past Unicode
+        n += (size_t)more + 1;
+        if (n > YK_PREF_BUDDY_NAME_BYTES) return false;
+    }
+    return true;
 }
 
 bool yk_board_tz_offset_ok(int minutes) { return minutes >= YK_PREF_TZ_OFF_MIN && minutes <= YK_PREF_TZ_OFF_MAX; }

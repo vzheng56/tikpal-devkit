@@ -1,10 +1,12 @@
 #include "yaykit_audio.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "audio.h"
+#include "board.h"
 #include "esp_codec_dev.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -17,6 +19,8 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "model_path.h"
+#include "yk_mic_board.h"
+#include "yk_mic_keep.h"
 #include "yk_ptt.h"
 #include "yk_retry.h"
 #include "yk_srmodels.h"
@@ -32,6 +36,7 @@ extern const esp_nsn_iface_t esp_nsnet2_quantized;  // libnsnet.a
 #define PREROLL     (YK_AUDIO_RATE * YK_AUDIO_PREROLL_MS / 1000)
 #define TASK_CORE   1
 #define TASK_PRIO   7     // under playback (8) and the side key (12), over LVGL (6)
+#define IDLE_LOOK_MS 250  // between opens the capture task looks at the screen this often (the ES7210's power)
 
 typedef struct {
     int16_t d[FIFO_MAX];
@@ -45,6 +50,21 @@ static struct {
     volatile bool run, running;
     volatile bool open_failed;  // the last start's open gave up (yk_audio_open_failed)
     uint32_t open_retried, open_gave_up;  // since the firmware started (yk_audio_stats)
+    // The microphone board (yk_mic_board.h): told once a boot, kept in memory only. `id` is PSRAM; without it the
+    // board is taken as r1 (yk_audio_init).
+    volatile yk_mic_board_t board;
+    float board_dbfs;
+    yk_mic_board_id_t *id;
+#if CONFIG_YAY_DEV
+    float gain_override;  // `audio gain <dB>`: the default gain instead of the board's (0 = the board's)
+    volatile uint8_t mic_hold;  // `audio mic on|off|auto`: the ES7210's power held on (1) or off (2) between opens
+#endif
+    // The ES7210 set up once (yk_mic_keep.h): since when the screen is off (-1 lit), resets since the start, one asked
+    // for from the console
+    int64_t asleep_since_ms;
+    uint32_t mic_resets;
+    volatile bool reset_asked;
+    volatile bool screen_idle;  // yk_audio_screen_idle: lit but resting (a screensaver, a dimmed face)
     yk_audio_config_t cfg;
     yk_fe_t *fe;
     int16_t *tdm;               // one 20 ms read, PSRAM
@@ -217,23 +237,79 @@ static void process_frame(void) {
     }
 }
 
-// The microphones' open, tried again after a failure (yk_retry, YK_AUDIO_OPEN_TRIES).
+// The microphones' open, tried again after a failure (yk_retry, YK_AUDIO_OPEN_TRIES). The ES7210 is set up already
+// (audio_mic_setup at yk_audio_init): an open is the I2S receive channel alone, no register written.
 typedef struct {
-    esp_codec_dev_handle_t mic;
-    esp_codec_dev_sample_info_t *fs;
     int tries;
 } open_try_t;
 
 static int open_attempt(void *ctx) {
     open_try_t *o = ctx;
     o->tries++;
-    esp_log_level_set("i2s_common", ESP_LOG_NONE);  // "channel not enabled" on reopen is harmless
-    const int r = esp_codec_dev_open(o->mic, o->fs);
-    esp_log_level_set("i2s_common", ESP_LOG_ERROR);
-    if (r != ESP_CODEC_DEV_OK) ESP_LOGW(TAG, "microphones did not open (try %d of %d)", o->tries, YK_AUDIO_OPEN_TRIES);
-    return r != ESP_CODEC_DEV_OK;
+    const esp_err_t r = audio_mic_listen(true);
+    if (r != ESP_OK) ESP_LOGW(TAG, "microphones did not open (try %d of %d)", o->tries, YK_AUDIO_OPEN_TRIES);
+    return r != ESP_OK;
 }
-static void open_undo(void *ctx) { esp_codec_dev_close(((open_try_t *)ctx)->mic); }  // what the failed open set up
+
+/** The gain an open with these settings uses: the app's, or the board's own (in development, `audio gain`'s). */
+static float open_gain(const yk_audio_config_t *cfg, yk_mic_board_t board) {
+    float gain = cfg->mic_gain_db > 0 ? cfg->mic_gain_db : yk_mic_board_gain_db(board);
+#if CONFIG_YAY_DEV
+    if (cfg->mic_gain_db <= 0 && A.gain_override > 0) gain = A.gain_override;
+#endif
+    return gain;
+}
+
+/** The ES7210 set up whole again (yk_mic_keep.h): an open that read nothing, or whose reads failed. */
+static esp_err_t reset_mic(const char *why) {
+    const int64_t t = esp_timer_get_time();
+    const esp_err_t err = audio_mic_reset();
+    A.mic_resets++;
+    printf("YK_AUDIO mic reset why=%s ok=%d ms=%u\n", why, err == ESP_OK, (unsigned)((esp_timer_get_time() - t) / 1000));
+    return err;
+}
+
+/** The ES7210's power switched, on whichever path (between opens, or an open's own): one line each time, for the field. */
+static esp_err_t power_mic(bool on, const char *why) {
+    const int64_t t = esp_timer_get_time();
+    const esp_err_t err = audio_mic_power(on);
+    printf("YK_AUDIO mic power=%s why=%s ok=%d ms=%u\n", on ? "on" : "off", why, err == ESP_OK,
+           (unsigned)((esp_timer_get_time() - t) / 1000));
+    return err;
+}
+
+/** Between opens (the capture task, every IDLE_LOOK_MS and when told): the gain the next open will want written now,
+ *  not at it (the r1b's 27 dB after the open that told the board); the ES7210's power by the screen (off once it has
+ *  been off or resting YK_AUDIO_MIC_OFF_AFTER_S, on as it lights or wakes). */
+static void idle(void) {
+    if (A.reset_asked) {
+        A.reset_asked = false;
+        reset_mic("console");
+    }
+    audio_mic_set_gain(open_gain(&A.cfg, A.board));  // nothing written when it is set already
+    const bool dark = board_display_asleep();
+    const bool asleep = dark || A.screen_idle;  // off, or lit and resting: one rest, timed from whichever came first
+    const int64_t now = esp_timer_get_time() / 1000;
+    if (!asleep) A.asleep_since_ms = -1;
+    else if (A.asleep_since_ms < 0) A.asleep_since_ms = now;
+    bool want = yk_mic_power_wanted(asleep, asleep ? now - A.asleep_since_ms : 0, YK_AUDIO_MIC_OFF_AFTER_S * 1000LL);
+#if CONFIG_YAY_DEV
+    if (A.mic_hold) want = A.mic_hold == 1;
+#endif
+    if (want == audio_mic_powered()) return;
+    power_mic(want, dark ? "screen_off" : asleep ? "screen_idle" : "screen_on");
+}
+/** One read of an open that tells the board (from the capture task). */
+static void tell_board(void) {
+    const yk_mic_board_t b = yk_mic_board_id_feed(A.id, A.tdm, FRAME, SLOTS);
+    if (b == YK_MIC_BOARD_UNKNOWN) return;
+    A.board_dbfs = A.id->dbfs;
+    A.board = b;
+    const int t = (int)lrintf(A.id->dbfs * 10);  // tenths of a dB, printed without the float formatter
+    printf("YK_AUDIO board=%s slot3=%s%d.%d\n", yk_mic_board_name(b), t < 0 ? "-" : "", abs(t) / 10, abs(t) % 10);
+}
+
+static void open_undo(void *ctx) { (void)ctx, audio_mic_listen(false); }  // what the failed open set up
 static void open_pause(void *ctx, int ms) { (void)ctx, vTaskDelay(pdMS_TO_TICKS(ms)); }
 static bool open_wanted(void *ctx) { return (void)ctx, A.run; }  // the key went up meanwhile: not wanted any more
 
@@ -241,20 +317,45 @@ static void capture_task(void *arg) {
     (void)arg;
     esp_codec_dev_handle_t mic = audio_mic();
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        if (!A.run) continue;
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(IDLE_LOOK_MS));
+        if (!A.run) {
+            idle();
+            continue;
+        }
         const int64_t t0 = esp_timer_get_time();
-        esp_codec_dev_sample_info_t fs = {
-            .sample_rate = I2S_RATE,
-            .channel = SLOTS,
-            .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1) |
-                            ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3),
-            .bits_per_sample = 16,
-        };
-        open_try_t ot = {.mic = mic, .fs = &fs};
+        // This open goes by the board known now (yk_mic_board.h): an r1 as it always did; an r1b, and a board not
+        // known yet, without the first 100 ms. The gain is the app's, or the board's own.
+        const yk_mic_board_t board = A.board;
+        const float gain = open_gain(&A.cfg, board);
+        // Written here only when not done between opens: the ES7210 powered down a while after the screen went off
+        // (a key that lights the screen and opens at once), an app's own gain.
+        uint8_t wrote = 0;
+        if (!audio_mic_powered()) {
+            power_mic(true, "open");  // the screen woken by this very press, or a hold off (`audio mic off`)
+            wrote |= YK_AUDIO_OPEN_WROTE_POWER;
+        }
+        if (audio_mic_gain() != gain) {
+            audio_mic_set_gain(gain);
+            wrote |= YK_AUDIO_OPEN_WROTE_GAIN;
+        }
+        open_try_t ot = {0};
         const yk_retry_t retry = {open_attempt, open_undo, open_pause, open_wanted, &ot};
-        const bool open = yk_retry(&retry, YK_AUDIO_OPEN_TRIES, YK_AUDIO_OPEN_RETRY_MS, NULL) > 0;
-        if (open) esp_codec_dev_set_in_gain(mic, A.cfg.mic_gain_db > 0 ? A.cfg.mic_gain_db : 30.0f);
+        bool open = yk_retry(&retry, YK_AUDIO_OPEN_TRIES, YK_AUDIO_OPEN_RETRY_MS, NULL) > 0;
+        // The receive channel never came on: the ES7210 set up again whole, once.
+        bool reset = false;
+        if (!open && A.run) {
+            reset = true;
+            wrote |= YK_AUDIO_OPEN_WROTE_RESET;
+            open = reset_mic("listen") == ESP_OK && audio_mic_listen(true) == ESP_OK;
+        }
+        // Told at 30 dB only, so the threshold never moves with the gain.
+        const bool telling = open && board == YK_MIC_BOARD_UNKNOWN && A.id && gain == YK_MIC_BOARD_ID_GAIN_DB;
+        if (telling) yk_mic_board_id_init(A.id, I2S_RATE);
+        yk_drop_t drop;
+        yk_drop_init(&drop, yk_mic_board_drop_ms(board), I2S_RATE);
+        // A dropped start: the front end picks the signal up in the middle (no step from its high-passes, a 10 ms
+        // fade-in). An r1 drops nothing and goes as it always did.
+        if (open && yk_mic_board_drop_ms(board)) yk_fe_resume(A.fe, YK_MIC_BOARD_FADE_MS);
         A.st.open_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
         A.st.open_tries = (uint8_t)ot.tries;
         if (open && ot.tries > 1) A.open_retried++;
@@ -269,21 +370,46 @@ static void capture_task(void *arg) {
         A.open_failed = A.st.open_failed;
         A.running = open;
         int64_t last = esp_timer_get_time();
+        // Reads with nothing in them, not even the microphones' noise (yk_mic_keep.h): flat that long, or a read that
+        // fails, sets the ES7210 up again, once an open.
+        yk_mic_flat_t flat;
+        yk_mic_flat_init(&flat, 1000 * FRAME / I2S_RATE, YK_AUDIO_MIC_FLAT_MS);
         while (open && A.run) {
             if (esp_codec_dev_read(mic, (uint8_t *)A.tdm, FRAME * SLOTS * sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
                 ESP_LOGW(TAG, "read failed");
+                if (reset) break;
+                reset = true;
+                wrote |= YK_AUDIO_OPEN_WROTE_RESET;
+                if (reset_mic("read") == ESP_OK && audio_mic_listen(true) == ESP_OK) continue;
                 break;
             }
             const int64_t t = esp_timer_get_time();
             if (t - last > 40000 && A.st.frames) A.st.late++;
             last = t;
-            if (A.rec_raw) record(A.tdm, FRAME * SLOTS);
+            if (A.rec_raw) record(A.tdm, FRAME * SLOTS);  // raw keeps every read, the dropped start too
+            const bool is_flat = yk_mic_flat(A.tdm, FRAME, SLOTS);
+            if (yk_mic_flat_feed(&flat, is_flat) && !reset) {
+                reset = true;
+                wrote |= YK_AUDIO_OPEN_WROTE_RESET;
+                if (reset_mic("flat") != ESP_OK || audio_mic_listen(true) != ESP_OK) break;
+            }
+            A.st.open_flat_ms = (uint16_t)(flat.start_ms > 65535 ? 65535 : flat.start_ms);
+            // A flat read tells no board: slot3's level is the microphone's or the chip's, never a missing clock's.
+            if (telling && A.board == YK_MIC_BOARD_UNKNOWN && !is_flat) tell_board();
+            // The dropped start goes nowhere: not into the combiner, noise suppression, voice activity, gain or the
+            // preroll, so none of them takes the pop for sound.
+            if (yk_drop_take(&drop, FRAME)) {
+                A.st.dropped++;
+                continue;
+            }
+            yk_count_full_scale(A.tdm, FRAME, SLOTS, A.st.full_scale);
             process_frame();
             const uint32_t busy = (uint32_t)(esp_timer_get_time() - t);
             if (busy > A.st.busy_max_us) A.st.busy_max_us = busy;
             A.st.frames++;
         }
-        if (open) esp_codec_dev_close(mic);
+        audio_mic_listen(false);  // the receive channel off; the ES7210 stays set up and powered
+        A.st.open_wrote = wrote;
         A.running = false;
         xSemaphoreGive(A.stopped);
     }
@@ -300,6 +426,10 @@ esp_err_t yk_audio_init(void) {
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     if (err != ESP_OK) return err;
     if (!audio_mic()) return ESP_ERR_NOT_FOUND;
+    // The ES7210 set up whole, once (audio.h): from here an open is the I2S receive channel alone.
+    err = audio_mic_setup();
+    if (err != ESP_OK) return err;
+    A.asleep_since_ms = -1;
     A.fe = heap_caps_calloc(1, sizeof(yk_fe_t), MALLOC_CAP_SPIRAM);
     A.tdm = heap_caps_malloc(FRAME * SLOTS * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     A.ns_in = heap_caps_calloc(1, sizeof(fifo_t), MALLOC_CAP_SPIRAM);
@@ -310,6 +440,11 @@ esp_err_t yk_audio_init(void) {
     A.ns_buf = heap_caps_malloc(CHUNK_MAX * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     A.vad_buf = heap_caps_malloc(CHUNK_MAX * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     A.combined = heap_caps_malloc(FRAME * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+    A.id = heap_caps_malloc(sizeof(yk_mic_board_id_t), MALLOC_CAP_SPIRAM);
+    if (!A.id) {  // nothing to tell the board with: the first boards' way (no drop, 30 dB), not a drop at every open
+        A.board = YK_MIC_BOARD_R1;
+        ESP_LOGW(TAG, "no memory to tell the microphone board: taken as r1");
+    }
     A.stopped = xSemaphoreCreateBinary();
     if (!A.fe || !A.tdm || !A.ns_in || !A.vad_in || !A.ring || !A.stopped || !A.fbuf || !A.chunk || !A.ns_buf ||
         !A.vad_buf || !A.combined)
@@ -334,7 +469,12 @@ esp_err_t yk_audio_start(const yk_audio_config_t *cfg) {
     A.cfg = *cfg;
     yk_fe_config_t fc;
     yk_fe_config_for(cfg->mode, &fc);
-    yk_fe_init(A.fe, &YK_MICS_TIKPAL_R1_16K, &fc);
+    if (cfg->fixed_gain) {  // Yay 0.3's fe.agc false: the words as loud as they came, peaks caught slowly
+        fc.fixed_gain = true;
+        fc.fixed_gain_db = YK_AUDIO_FIXED_GAIN_DB;
+        fc.limit_release_ms = YK_AUDIO_FIXED_RELEASE_MS;
+    }
+    yk_fe_init(A.fe, yk_mic_board_mics(A.board), &fc);
     A.ns_in->n = A.vad_in->n = 0;
     A.speech = false;
     if (A.models) A.vad->clean(A.vad_data);
@@ -361,6 +501,12 @@ void yk_audio_stop(void) {
 }
 
 bool yk_audio_running(void) { return A.running; }
+
+void yk_audio_screen_idle(bool idle) {
+    if (A.screen_idle == idle) return;
+    A.screen_idle = idle;
+    if (A.task) xTaskNotifyGive(A.task);  // awake again: powered within the capture task's next look, not 250 ms later
+}
 
 bool yk_audio_open_failed(void) { return A.open_failed; }
 
@@ -438,6 +584,10 @@ void yk_audio_stats(yk_audio_stats_t *out) {
     *out = A.st;
     out->open_retried = A.open_retried;
     out->open_gave_up = A.open_gave_up;
+    out->mic_board = (uint8_t)A.board;
+    out->mic_board_dbfs = A.board_dbfs;
+    out->mic_resets = A.mic_resets;
+    out->mic_powered = audio_mic_powered();
     const uint32_t f = A.st.frames ? A.st.frames : 1;
     out->fe_us = (uint32_t)(A.fe_sum / f);
     out->ns_us = (uint32_t)(A.ns_sum / f);
@@ -486,12 +636,16 @@ static void print_stats(const char *tag) {
     yk_audio_stats(&s);
     printf("AUDIO_STAT %s models=%d model_bytes=%u model_load_ms=%u ns_chunk=%u vad_chunk=%u frames=%u late=%u "
            "open_ms=%u open_tries=%u open_failed=%d open_retried=%u open_gave_up=%u fe_us=%u ns_us=%u vad_us=%u finish_us=%u "
-           "busy_max_us=%u cpu_pct=%.1f\n",
+           "busy_max_us=%u cpu_pct=%.1f board=%s board_dbfs=%.1f dropped=%u full_scale=%u/%u/%u/%u open_wrote=%u "
+           "open_flat_ms=%u mic_resets=%u mic_powered=%d\n",
            tag, s.models, (unsigned)s.models_bytes, (unsigned)s.models_load_ms, (unsigned)s.ns_chunk,
            (unsigned)s.vad_chunk, (unsigned)s.frames, (unsigned)s.late, (unsigned)s.open_ms, (unsigned)s.open_tries,
            s.open_failed, (unsigned)s.open_retried, (unsigned)s.open_gave_up, (unsigned)s.fe_us,
            (unsigned)s.ns_us, (unsigned)s.vad_us, (unsigned)s.finish_us, (unsigned)s.busy_max_us,
-           (s.fe_us + s.ns_us + s.vad_us + s.finish_us) / 200.0);  // per 20 ms of audio
+           (s.fe_us + s.ns_us + s.vad_us + s.finish_us) / 200.0,  // per 20 ms of audio
+           yk_mic_board_name((yk_mic_board_t)s.mic_board), s.mic_board_dbfs, (unsigned)s.dropped,
+           (unsigned)s.full_scale[0], (unsigned)s.full_scale[1], (unsigned)s.full_scale[2], (unsigned)s.full_scale[3],
+           (unsigned)s.open_wrote, (unsigned)s.open_flat_ms, (unsigned)s.mic_resets, s.mic_powered);
 }
 
 #define OPUS_TEST_STACK (32 * 1024)
@@ -527,10 +681,39 @@ static int audio_cmd(int argc, char **argv) {
         print_stats("now");
         return 0;
     }
+#if CONFIG_YAY_DEV
+    if (!strcmp(sub, "gain")) {
+        // audio gain [<dB>|board]: the ES7210's default gain for the opens that follow (yay firstword, a press, a
+        // recording), instead of the board's; `board` goes back to it. For comparing gains on one board.
+        if (argc > 2) A.gain_override = !strcmp(argv[2], "board") ? 0 : (float)atof(argv[2]);
+        const yk_mic_board_t b = A.board;
+        printf("AUDIO_GAIN board=%s board_db=%.1f override=%.1f\n", yk_mic_board_name(b), yk_mic_board_gain_db(b),
+               A.gain_override);
+        return 0;
+    }
+    if (!strcmp(sub, "mic")) {
+        // audio mic [on|off|auto|reset]: the ES7210 between opens (yk_mic_keep.h). on / off hold its power so (for
+        // the standby current with it powered and not; an open still powers it), auto goes back to the screen's rule;
+        // reset sets it up whole again. Done by the capture task within IDLE_LOOK_MS; `audio mic` again shows it.
+        if (argc > 2) {
+            if (!strcmp(argv[2], "reset")) A.reset_asked = true;
+            else A.mic_hold = !strcmp(argv[2], "on") ? 1 : !strcmp(argv[2], "off") ? 2 : 0;
+            xTaskNotifyGive(A.task);
+        }
+        audio_mic_counts_t c;
+        audio_mic_counts(&c);
+        printf("AUDIO_MIC powered=%d listening=%d gain=%.1f hold=%s screen_off=%d screen_idle=%d gain_writes=%u "
+               "power_ons=%u power_offs=%u resets=%u\n",
+               audio_mic_powered(), audio_mic_listening(), audio_mic_gain(),
+               A.mic_hold == 1 ? "on" : A.mic_hold == 2 ? "off" : "auto", board_display_asleep(), A.screen_idle,
+               (unsigned)c.gain_writes, (unsigned)c.power_ons, (unsigned)c.power_offs, (unsigned)c.resets);
+        return 0;
+    }
+#endif
     if (!strcmp(sub, "rec") && argc > 2) {
         // audio rec <ms> [raw|plain|nsonly] [mic_gain_db]: raw = the 4 TDM slots; plain = no models; nsonly = no
-        // voice model; mic_gain_db (development builds) = the ES7210's gain (default 30; 0.1 for the lowest, to
-        // record the speaker)
+        // voice model; mic_gain_db (development builds) = the ES7210's gain (default: the board's, r1 30, r1b 27;
+        // 0.1 for the lowest, to record the speaker; a gain other than 30 tells no board)
         const int ms = atoi(argv[2]);
         const char *how = argc > 3 ? argv[3] : "";
 #if CONFIG_YAY_DEV
@@ -594,7 +777,8 @@ static int audio_cmd(int argc, char **argv) {
         return 0;
     }
 #if CONFIG_YAY_DEV
-    printf("audio stat | rec <ms> [raw|plain|nsonly] [mic_gain_db] | opus <complexity> [bitrate]\n");
+    printf("audio stat | rec <ms> [raw|plain|nsonly] [mic_gain_db] | gain [<dB>|board] | mic [on|off|auto|reset] | "
+           "opus <complexity> [bitrate]\n");
 #else
     printf("audio stat | rec <ms> [raw|plain|nsonly] | opus <complexity> [bitrate]\n");
 #endif

@@ -21,6 +21,8 @@
 #include "yk_codec.h"
 #include "yk_http.h"
 #include "yk_sign.h"
+#include "yk_voice_consent.h"
+#include "yk_voice_store.h"
 // The region (两套部署) itself, built in here: a restart (restart() below) forgets what it kept, as a device's does.
 #include "../yk_region.c"
 
@@ -101,8 +103,9 @@ void yk_http_free(yk_http_response_t *response) {
     response->len = 0;
 }
 const char *yk_http_error_code(const yk_http_response_t *response) {  // as yk_http.c, for the codes used here
-    static const char *const known[] = {"DEVICE_NOT_ACTIVATED", "SERVICE_BUSY", "DEVICE_OWNED_BY_OTHER",
-                                        "CLAIM_INVALID", "SIGNATURE_INVALID", "CHALLENGE_INVALID", "TOKEN_EXPIRED"};
+    static const char *const known[] = {"DEVICE_NOT_ACTIVATED", "SERVICE_BUSY",      "DEVICE_OWNED_BY_OTHER",
+                                        "CLAIM_INVALID",        "SIGNATURE_INVALID", "CHALLENGE_INVALID",
+                                        "TOKEN_EXPIRED",        "APP_NOT_ENABLED"};
     const char *code = "SERVER";
     cJSON *json = response->body ? cJSON_Parse(response->body) : NULL;
     const cJSON *error = cJSON_GetObjectItemCaseSensitive(json, "error");
@@ -165,7 +168,8 @@ size_t yk_sign(const uint8_t sk[YK_KEY_PRIVATE_BYTES], const char *message, uint
     memset(sig, 0x30, 8);
     return 8;
 }
-int64_t esp_timer_get_time(void) { return 0; }
+static int64_t s_now_us;  // 0 throughout, but where a case moves the clock (语音同意's 10 s between asks)
+int64_t esp_timer_get_time(void) { return s_now_us; }
 
 static int s_mutex;
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return &s_mutex; }
@@ -418,6 +422,37 @@ static void activate(void) {
     cJSON_Delete(answer);
 }
 
+static char s_logged[4096];  // what the last activate_logged() printed (the warnings: test/stub/esp_log.h)
+
+/** activate(), with what it printed in s_logged (shown as well when a check in it failed). */
+static void activate_logged(void) {
+    const int before = failures;
+    fflush(stdout);
+    FILE *said = tmpfile();
+    const int out = dup(fileno(stdout));
+    dup2(fileno(said), fileno(stdout));
+    activate();
+    fflush(stdout);
+    dup2(out, fileno(stdout));
+    close(out);
+    rewind(said);
+    const size_t n = fread(s_logged, 1, sizeof(s_logged) - 1, said);
+    s_logged[n] = 0;
+    fclose(said);
+    if (failures != before) printf("%s", s_logged);
+}
+
+/** yk-info's account object (yk_account_describe) has this state and error (NULL: no error key). */
+static bool described(const char *state, const char *error) {
+    cJSON *account = cJSON_CreateObject();
+    yk_account_describe(account);
+    const cJSON *s = cJSON_GetObjectItemCaseSensitive(account, "state"), *e = cJSON_GetObjectItemCaseSensitive(account, "error");
+    const bool same = cJSON_IsString(s) && !strcmp(s->valuestring, state) &&
+                      (error ? cJSON_IsString(e) && !strcmp(e->valuestring, error) : !e);
+    cJSON_Delete(account);
+    return same;
+}
+
 /** The token the apps get now, and how many requests that took. */
 static bool token_is(const char *want, int requests) {
     const int before = s_calls;
@@ -426,8 +461,17 @@ static bool token_is(const char *want, int requests) {
     return yk_account_token(out, sizeof(out), &code) == ESP_OK && !strcmp(out, want) && s_calls - before == requests;
 }
 
+// Every account.error a case below ended with (yk-info's, the contract's YK_INFO_ACCOUNT_ERRORS), for the fixture's table
+#define SEEN_MAX 16
+static const char *s_seen[SEEN_MAX];
+static int s_seen_n;
+
 static bool failed_with(const char *code) {
-    return yk_account_state() == YK_ACCOUNT_FAILED && !strcmp(yk_account_error(), code) && nvs_bound() != 1;
+    const bool failed = yk_account_state() == YK_ACCOUNT_FAILED;
+    int i = 0;
+    while (failed && i < s_seen_n && strcmp(s_seen[i], yk_account_error())) i++;
+    if (failed && i == s_seen_n && s_seen_n < SEEN_MAX) s_seen[s_seen_n++] = yk_account_error();
+    return failed && !strcmp(yk_account_error(), code) && nvs_bound() != 1;
 }
 
 static bool bound_by_key(void) {  // bound, the owner's name still to come (hello.ok or /me); the token is the key's
@@ -598,6 +642,47 @@ static void test_claim_cases(const char *fixture) {
 #endif
 }
 
+/** The contract's yk-info account.error (fixtures/deployments.json YK_INFO_ACCOUNT_ERRORS, deployments.ts): every code
+ *  the firmware says it reports (yaykit_account.h yk_account_error) is in it, in its order, and the cases above ended
+ *  with each of them and with no other. The table may have more after them (the contract adds a code first, the firmware
+ *  after). */
+static void test_account_errors(const char *fixture) {
+    static const char *const FIRMWARE[] = {"DEVICE_OWNED_BY_OTHER", "CLAIM_INVALID", "NO_WIFI", "LINK", "NETWORK",
+                                           "APP_NOT_ENABLED"};
+    const int n = (int)(sizeof(FIRMWARE) / sizeof(FIRMWARE[0]));
+    for (int i = 0; i < n; i++) {  // the cases reached every one
+        int j = 0;
+        while (j < s_seen_n && strcmp(s_seen[j], FIRMWARE[i])) j++;
+        CHECK(j < s_seen_n);
+        if (j == s_seen_n) printf("  account.error %s: no case ended with it\n", FIRMWARE[i]);
+    }
+    for (int j = 0; j < s_seen_n; j++) {  // ... and no other
+        int i = 0;
+        while (i < n && strcmp(s_seen[j], FIRMWARE[i])) i++;
+        CHECK(i < n);
+        if (i == n) printf("  account.error %s: not one yaykit_account.h lists\n", s_seen[j]);
+    }
+    FILE *f = fixture ? fopen(fixture, "rb") : NULL;
+    if (!f) {
+        printf("yaykit_cloud account: the contract's account.error table skipped (no fixtures/deployments.json)\n");
+        return;
+    }
+    static char text[256 * 1024];
+    const size_t len = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[len] = 0;
+    cJSON *doc = cJSON_Parse(text);
+    const cJSON *table = cJSON_GetObjectItemCaseSensitive(doc, "YK_INFO_ACCOUNT_ERRORS");
+    CHECK(cJSON_IsArray(table) && cJSON_GetArraySize(table) >= n);
+    for (int i = 0; i < n; i++) {  // the firmware's, in its order, first
+        const cJSON *code = cJSON_GetArrayItem(table, i);
+        const bool same = cJSON_IsString(code) && !strcmp(code->valuestring, FIRMWARE[i]);
+        CHECK(same);
+        if (!same) printf("  account.error %s: not the contract's YK_INFO_ACCOUNT_ERRORS[%d]\n", FIRMWARE[i], i);
+    }
+    cJSON_Delete(doc);
+}
+
 #if CONFIG_YK_REGIONS
 static const char *const OWNED = "{\"error\":\"DEVICE_OWNED_BY_OTHER\"}";
 static const char *const CLAIM_REFUSED = "{\"error\":\"CLAIM_INVALID\"}";
@@ -735,14 +820,17 @@ static void test_regions(void) {
         CHECK(nvs_tokens() == 1 && token_is("yk1.activated", 0));  // only the new activation's own, from there
         CHECK(s_iterators == 0);
 
-        // account.forget (串口、蓝牙): this side's binding, not the region; nothing asked
+        // account.forget (串口、蓝牙): this side's binding, not the region; nothing asked. 语音同意 (设备从源头不发): what
+        // the account said of voice goes with it, back to untold (NVS `vc` gone)
         seed(id, key);
+        CHECK(yk_voice_consent_set(0) && (yk_voice_consent_save(), nvs_u8("vc") == 2) && yk_voice_consent_denied());
         {
             cJSON *answer = cJSON_CreateObject();
             CHECK(yk_account_command("account.forget", NULL, answer, &code) == ESP_OK);
             cJSON_Delete(answer);
         }
         CHECK(yk_account_state() == YK_ACCOUNT_UNBOUND && s_calls == 0 && nvs_u8(key) == 0 && SAME(nvs_str("rg"), id));
+        CHECK(nvs_u8("vc") == -1 && yk_voice_consent() == YK_VOICE_CONSENT_UNTOLD);
 
         // 恢复出厂 · 有网: the release to this side
         seed(id, key);
@@ -1042,6 +1130,108 @@ static void test_region_command(void) {
 }
 #endif
 
+/** 两套部署 · 语音同意, 设备从源头不发: every token's answer (tokenAnswer) says voiceConsent, kept as it says (`vc` in NVS);
+ *  left out or not a boolean, what was kept stays (unlike hello.ok). DENIED kept, yk_voice_consent_held() asks again with
+ *  a fresh token (POST /device/v1/token/challenge, /device/v1/token: no voice in either) at most every 10 s, and says
+ *  what it says then; nothing asked when it is not DENIED. The contract's token cases (fixtures/deployments.json
+ *  voiceConsentRead, from "token") as they read. */
+static void test_voice_token(const char *fixture) {
+    static const char *const ASKED[] = {"/device/v1/token/challenge", "/device/v1/token"};
+    static const char *const TOKEN_YES = "{\"accessToken\":\"yk1.yes\",\"expiresIn\":900,\"voiceConsent\":true}";
+    static const char *const TOKEN_NO = "{\"accessToken\":\"yk1.no\",\"expiresIn\":900,\"voiceConsent\":false}";
+    static const char *const TOKEN_ODD = "{\"accessToken\":\"yk1.odd\",\"expiresIn\":900,\"voiceConsent\":\"no\"}";
+    fresh();
+    reply(200, ACTIVATED);
+    activate();
+    CHECK(yk_account_state() == YK_ACCOUNT_BOUND && yk_voice_consent() == YK_VOICE_CONSENT_UNTOLD && nvs_u8("vc") == -1);
+    // Not DENIED: nothing asked
+    s_calls = 0;
+    CHECK(!yk_voice_consent_recheck_due() && !yk_voice_consent_held() && s_calls == 0);
+    // An ordinary token's answer says it: kept
+    memset(s_replies, 0, sizeof(s_replies));
+    s_reply_count = s_calls = 0;
+    yk_account_token_expired();
+    reply(200, CHALLENGE);
+    reply(200, TOKEN_NO);
+    CHECK(token_is("yk1.no", 2) && yk_voice_consent_denied() && nvs_u8("vc") == 2);
+    // DENIED: asked again, agreed since
+    memset(s_replies, 0, sizeof(s_replies));
+    s_reply_count = s_calls = 0;
+    reply(200, CHALLENGE);
+    reply(200, TOKEN_YES);
+    CHECK(yk_voice_consent_recheck_due() && !yk_voice_consent_held() && called(ASKED, 2));
+    CHECK(yk_voice_consent() == YK_VOICE_CONSENT_ALLOWED && nvs_u8("vc") == 1 && token_is("yk1.yes", 0));
+    // DENIED again within 10 s: not asked, held back as kept
+    CHECK(yk_voice_consent_set(0));
+    yk_voice_consent_save();
+    s_calls = 0;
+    s_now_us += 9999 * 1000LL;
+    CHECK(!yk_voice_consent_recheck_due() && yk_voice_consent_held() && s_calls == 0);
+    // 10 s on: asked; a token that says nothing (a Yaykit from before), or not a boolean: DENIED as kept
+    s_now_us += 1000;
+    memset(s_replies, 0, sizeof(s_replies));
+    s_reply_count = s_calls = 0;
+    reply(200, CHALLENGE);
+    reply(200, TOKEN);
+    CHECK(yk_voice_consent_recheck_due() && yk_voice_consent_held() && called(ASKED, 2) && nvs_u8("vc") == 2);
+    s_now_us += 10000 * 1000LL;
+    memset(s_replies, 0, sizeof(s_replies));
+    s_reply_count = s_calls = 0;
+    reply(200, CHALLENGE);
+    reply(200, TOKEN_ODD);
+    CHECK(yk_voice_consent_held() && called(ASKED, 2) && yk_voice_consent_denied());
+    // No answer: DENIED as kept, and not asked again sooner for it
+    s_now_us += 10000 * 1000LL;
+    memset(s_replies, 0, sizeof(s_replies));
+    s_reply_count = s_calls = 0;
+    reply(0, NULL);
+    CHECK(yk_voice_consent_held() && s_calls == 1 && !yk_voice_consent_recheck_due());
+    // The contract's token cases (voiceConsentRead, from "token"): kept as expect.then says (device-api.ts
+    // voiceConsentThen) from each value kept before: "allowed", "refused", or "unchanged" (a token's null never clears it).
+    // The contract here and no such group: a failure, never skipped.
+    FILE *f = fixture ? fopen(fixture, "rb") : NULL;
+    static char text[256 * 1024];
+    const size_t len = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+    if (f) fclose(f);
+    text[len] = 0;
+    cJSON *doc = len ? cJSON_Parse(text) : NULL;
+    const cJSON *cases = cJSON_GetObjectItemCaseSensitive(doc, "voiceConsentRead"), *c;
+    if (fixture) CHECK(cJSON_IsArray(cases));
+    else printf("yaykit_cloud account: the voiceConsentRead token cases left out (no fixtures/deployments.json)\n");
+    int read = 0, left = 0;
+    cJSON_ArrayForEach(c, cases) {
+        const cJSON *from = cJSON_GetObjectItemCaseSensitive(c, "from");
+        if (!cJSON_IsString(from) || strcmp(from->valuestring, "token")) continue;
+        const cJSON *then = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(c, "expect"), "then");
+        CHECK(cJSON_IsString(then));
+        if (!cJSON_IsString(then)) continue;
+        char *body = cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(c, "message"));
+        for (int before = YK_VOICE_CONSENT_UNTOLD; before <= YK_VOICE_CONSENT_DENIED; before++) {
+            yk_voice_consent_set(before == YK_VOICE_CONSENT_UNTOLD ? -1 : before == YK_VOICE_CONSENT_ALLOWED ? 1 : 0);
+            memset(s_replies, 0, sizeof(s_replies));
+            s_reply_count = s_calls = 0;
+            yk_account_token_expired();
+            reply(200, CHALLENGE);
+            reply(200, body);
+            char out[64];
+            const char *code = NULL;
+            CHECK(yk_account_token(out, sizeof(out), &code) == ESP_OK);
+            const yk_voice_consent_t expected = !strcmp(then->valuestring, "allowed")   ? YK_VOICE_CONSENT_ALLOWED
+                                                : !strcmp(then->valuestring, "refused") ? YK_VOICE_CONSENT_DENIED
+                                                                                        : (yk_voice_consent_t)before;
+            CHECK(!strcmp(then->valuestring, "untold") ? false : yk_voice_consent() == expected);  // a token never clears it
+        }
+        left += !strcmp(then->valuestring, "unchanged");
+        cJSON_free(body);
+        read++;
+    }
+    if (fixture) CHECK(read >= 3 && left >= 1);
+    if (fixture) printf("yaykit_cloud account: voiceConsentRead %d token cases (%d left as kept)\n", read, left);
+    cJSON_Delete(doc);
+    yk_voice_consent_forget();
+    s_now_us = 0;
+}
+
 int main(int argc, char **argv) {
     // Answered: bound with the owner and the activation's own token; no fallback
     fresh();
@@ -1252,6 +1442,69 @@ int main(int argc, char **argv) {
     reply(409, "{\"error\":\"DEVICE_OWNED_BY_OTHER\"}");
     activate();
     CHECK(called(ACTIVATE_ONLY, 1) && failed_with("DEVICE_OWNED_BY_OTHER"));
+    CHECK(described("failed", "DEVICE_OWNED_BY_OTHER"));
+
+    // 403 APP_NOT_ENABLED (两套部署, 11-23): the claim and the signature were right, this side has not opened the app yet
+    // (the mainland before K0). Its own account.error, not CLAIM_INVALID; no fallback, nothing bound; the log says the
+    // code the cloud answered and what yk-info reports, nothing of the claim, a token or the message.
+    fresh();
+    reply(403, "{\"error\":\"APP_NOT_ENABLED\",\"message\":\"yay is not enabled here\"}");
+    activate_logged();
+    CHECK(called(ACTIVATE_ONLY, 1) && s_delayed_ms == 1500 && failed_with("APP_NOT_ENABLED"));
+    CHECK(described("failed", "APP_NOT_ENABLED") && nvs_bound() == -1);
+    CHECK(strstr(s_logged, "W yk_account: activation refused: HTTP 403 APP_NOT_ENABLED (account.error APP_NOT_ENABLED)\n"));
+    CHECK(!strstr(s_logged, "ykc_") && !strstr(s_logged, "yk1.") && !strstr(s_logged, "not enabled here"));
+    memset(s_replies, 0, sizeof(s_replies));  // a claim after it, once this side has the app: bound as ever
+    s_reply_count = 0;
+    reply(200, ACTIVATED);
+    activate();
+    CHECK(called(ACTIVATE_ONLY, 1) && yk_account_state() == YK_ACCOUNT_BOUND && nvs_bound() == 1 && described("bound", NULL));
+    // ... only a 403 with it. The rest as before: another 403 is CLAIM_INVALID (the log says which it was),
+    // DEVICE_OWNED_BY_OTHER as it came, another 4xx with APP_NOT_ENABLED CLAIM_INVALID, a 5xx with it NETWORK (and the
+    // fallback), a 403 with a code the firmware does not know, or none, NETWORK.
+    static const struct {
+        int status;
+        const char *body, *error, *logged;
+    } refusals[] = {
+        {403, "{\"error\":\"SIGNATURE_INVALID\"}", "CLAIM_INVALID", "HTTP 403 SIGNATURE_INVALID (account.error CLAIM_INVALID)"},
+        {403, "{\"error\":\"CLAIM_INVALID\"}", "CLAIM_INVALID", "HTTP 403 CLAIM_INVALID (account.error CLAIM_INVALID)"},
+        {401, "{\"error\":\"CLAIM_INVALID\"}", "CLAIM_INVALID", "HTTP 401 CLAIM_INVALID (account.error CLAIM_INVALID)"},
+        {403, "{\"error\":\"DEVICE_OWNED_BY_OTHER\"}", "DEVICE_OWNED_BY_OTHER",
+         "HTTP 403 DEVICE_OWNED_BY_OTHER (account.error DEVICE_OWNED_BY_OTHER)"},
+        {401, "{\"error\":\"APP_NOT_ENABLED\"}", "CLAIM_INVALID", "HTTP 401 APP_NOT_ENABLED (account.error CLAIM_INVALID)"},
+        {404, "{\"error\":\"APP_NOT_ENABLED\"}", "CLAIM_INVALID", "HTTP 404 APP_NOT_ENABLED (account.error CLAIM_INVALID)"},
+        {409, "{\"error\":\"APP_NOT_ENABLED\"}", "CLAIM_INVALID", "HTTP 409 APP_NOT_ENABLED (account.error CLAIM_INVALID)"},
+        {403, "{\"error\":\"SOMETHING_LATER\"}", "NETWORK", "HTTP 403 SOMETHING_LATER (account.error NETWORK)"},
+        {403, "{\"error\":\"app_not_enabled\"}", "NETWORK", "HTTP 403 ???_???_??????? (account.error NETWORK)"},
+        {403, "{\"error\":\"APP\\nNOT\"}", "NETWORK", "HTTP 403 APP?NOT (account.error NETWORK)"},
+        {403, "{\"error\":403}", "NETWORK", "HTTP 403 - (account.error NETWORK)"},
+        {403, "forbidden", "NETWORK", "HTTP 403 - (account.error NETWORK)"},
+        {403, "{\"error\":\"ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_ABCDEFGH\"}", "NETWORK",
+         "HTTP 403 ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_A (account.error NETWORK)"},
+    };
+    for (size_t i = 0; i < sizeof(refusals) / sizeof(refusals[0]); i++) {
+        fresh();
+        reply(refusals[i].status, refusals[i].body);
+        activate_logged();
+        const bool as_said = called(ACTIVATE_ONLY, 1) && failed_with(refusals[i].error) &&
+                             described("failed", refusals[i].error) && strstr(s_logged, refusals[i].logged);
+        CHECK(as_said);
+        if (!as_said) printf("  refusal %zu: HTTP %d %s\n%s", i, refusals[i].status, refusals[i].body, s_logged);
+    }
+    fresh();
+    reply(503, "{\"error\":\"APP_NOT_ENABLED\"}");
+    activate_logged();
+    CHECK(called(NO_ANSWERS, 3) && failed_with("NETWORK") && described("failed", "NETWORK"));
+    CHECK(strstr(s_logged, "activation refused: HTTP 503 APP_NOT_ENABLED (account.error NETWORK)\n"));
+    // Before the request: no Wi-Fi, or Bluetooth came on while it waited (yk_http_prepare): nothing asked
+    fresh();
+    s_prepare_says = "NO_WIFI";
+    activate();
+    CHECK(s_calls == 0 && failed_with("NO_WIFI") && described("failed", "NO_WIFI"));
+    fresh();
+    s_prepare_says = "LINK";
+    activate();
+    CHECK(s_calls == 0 && failed_with("LINK") && described("failed", "LINK"));
 
     // Development builds: `account drop` drops the next activation's reply once it has come (the cloud bound it): the
     // fallback binds, with the key's token, not the reply's. Only once: the activation after it is answered as ever.
@@ -1409,6 +1662,8 @@ int main(int argc, char **argv) {
     CHECK(!s_region_keys);
     const char *setting = "off";
 #endif
+    test_account_errors(argc > 1 ? argv[1] : NULL);
+    test_voice_token(argc > 1 ? argv[1] : NULL);
     CHECK(s_iterators == 0);
 
     CHECK(s_lock_overlaps == 0 && s_lock_depth == 0);

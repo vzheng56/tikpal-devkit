@@ -28,6 +28,12 @@
 //
 // Wording may change for the audience, not the meaning (Homework Buddy says 「今天问够啦」 to a child): pass it as
 // the override. Call under board_lock().
+//
+// Where the line is (总策划 2026-11-22, round-screen spec 9): YK_NOTICE_Y in every app, the lowest height where one line
+// holds the widest notice in any of the four languages with 8 px to spare on each side, both edges of its line box
+// inside the content circle (yaykit_ui/test/test_words_fit.c works it out). Never smaller words nor two lines: a wider
+// notice moves the line up. It sits where an app's subtitles or translation are: when the line's words show, the app
+// fades those out and does not bring them back (the language buddy, Face to Face).
 #pragma once
 
 #include <stdbool.h>
@@ -81,7 +87,17 @@ yk_notice_t yk_notice_net(yk_notice_net_t *net, bool connected, int64_t now_ms);
 
 typedef struct yk_notice_line yk_notice_line_t;
 
-/** The line, centred at `y` (its middle; 0 = 360, under a 176 Yay) in `parent`, ink2 18 px, fading 150 ms. */
+/** The line's height (yk_notice_create's `y`): its label's top is at y - 18 (YK_NOTICE_TOP) and its line box is the
+ *  shared font's own line height at 18 px (Noto Sans SC: 1.448 em, truncated), so it takes y 322..348. Here one line
+ *  holds Spanish 「Primero agrégame en la app Tikpal」 (310 px) with 8 px each side; before 2026-11-22 the default
+ *  was 360 and the language buddy and Face to Face had 404, where the widest did not fit. Keep 322..348 clear. */
+#define YK_NOTICE_Y 340
+#define YK_NOTICE_LINE_H 26
+#define YK_NOTICE_TOP (YK_NOTICE_Y - 18)
+#define YK_NOTICE_BOTTOM (YK_NOTICE_TOP + YK_NOTICE_LINE_H)
+
+/** The line at `y` (YK_NOTICE_Y, which 0 also means; see there) in `parent`, ink2 18 px, one line as wide as the
+ *  circle allows there (at most 400), fading 150 ms. */
 yk_notice_line_t *yk_notice_create(lv_obj_t *parent, int y);
 /** Shows a notice: Yay's pose (when `yay` is given), the rim (when `rim` is given), the line (the override when
  *  not NULL, else the spec's text in the language). NONE clears the line and leaves Yay and the rim as they are.

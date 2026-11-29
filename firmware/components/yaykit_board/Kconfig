@@ -26,4 +26,14 @@ config YK_BOARD_TOUCH_INT_GPIO
         toggles at 59 Hz (the panel's TE), GPIO11 idles high, so TP_INT should be GPIO11; set it once a touch
         confirms it. Until then the fast touch reader polls (board_touch_fast_start).
 
+config YK_BOARD_CAL_RTC
+    bool "Keep the battery ADC's calibration in RTC memory too"
+    default n
+    help
+        The Yay main firmware only (Yay 0.3): its first battery reading at start decides whether it goes back to
+        deep sleep, and comes before NVS is up; a copy of the calibration in RTC_NOINIT memory (8 bytes, with a
+        magic) lets a start out of the battery's sleep use it. Every image lays out RTC_NOINIT its own way, and an
+        app is another image started by a restart: one that wrote these 8 bytes could land on what Yay keeps there
+        (its crash note, its boot log). Off: the copy is neither read nor written, the image's RTC layout as before.
+
 endmenu

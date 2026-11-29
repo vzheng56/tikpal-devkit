@@ -4,7 +4,7 @@
 
 ```bash
 ./kit build              # 编译，再跑主机测试
-./kit install --slot 2   # USB 写进测试圆屏的位置 2，写完直接打开
+./kit install --slot 2   # USB 写进测试用的 Tikpal Voice 的位置 2，写完直接打开
 ./kit logs               # 看日志；./kit snap 截图，./kit heap 看内存
 ./kit build --release    # 提交用的那份
 ```

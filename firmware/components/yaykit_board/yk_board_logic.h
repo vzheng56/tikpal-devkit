@@ -20,8 +20,16 @@ bool yk_board_audio_rate_ok(uint32_t hz);
 // 12-bit ADC value at 1.2 mV a step (tikpal-firmware docs/硬件信息参考.md 5.8, checked against the factory firmware's
 // own log: raw 3344 = 4012.8 mV).
 int yk_board_battery_mv(uint8_t reg14, uint8_t reg15);
-// A rough level from the voltage, 0..100: a resting Li-ion cell's curve (3.3 V empty, 4.2 V full). Rough on purpose:
-// the voltage reads high while charging, and the factory firmware's own formula is not known.
+// A rough level from the voltage, 0..100. The cell is a high-voltage one (LiHV: 3.85 V nominal, charged to 4.4 V; the
+// factory, 11-24). What the screen calls empty and full is the factory's of 11-26: the regulator takes the cell down to
+// 3V3, so 3.45 V is 0 %; the charge ends at about 4.3 V and not always the same, so 4.20 V and up is 100 % (the cell's
+// 4.4 V would leave a full one at 90-odd). Between them the LiHV curve of 0.3 (#3194) stretched over the two ends
+// (new % = (old % - 3) / 85 x 100): 2 % at 3.55 V, 5 % 3.60 V, 10 % 3.67 V, 15 % 3.705 V, 55 % 3.88 V. Rough on purpose
+// until a bench discharge (`yay battery log`) gives the middle; the voltage reads high while charging
+// (YK_BOARD_CHARGE_RISE_MV).
+#define YK_BOARD_BATT_EMPTY_MV 3450   // 0 %
+#define YK_BOARD_BATT_FLOOR_MV 3550   // the deep sleep never below it (项目总策划 11-26): the curve's YK_BOARD_BATT_FLOOR_PCT
+#define YK_BOARD_BATT_FLOOR_PCT 2     // ... so a sleep at this percent or more is at 3.55 V or more (yay_power.h asserts it)
 int yk_board_battery_percent(int mv);
 // Whether a voltage from those registers is the battery's: they read 0 while the device runs on its battery (first
 // end-to-end test, 2026-10-19: 0 mV unplugged, 4.39–4.43 V on USB), so the level is known only on USB for now.
@@ -32,12 +40,52 @@ bool yk_board_battery_known(int mv);
 int yk_board_vbat_mv(int pin_mv);
 // External power: the USB pin reads about 2.5 V with 5 V present, ~0 without (threshold 1.6 V = 3.2 V on the bus).
 bool yk_board_vbus_present(int pin_mv);
+
+// The ADC's cell voltage calibrated against the SW6106's own (Yay 0.3): the new board 455d read 165 mV low (3.8 %, the
+// same ratio at every reading), the old ones within 3–15 mV; GPIO17's divider, likely, unit by unit. The ratio
+// k = chip / ADC, in YK_BOARD_CAL_ONE parts, is taken while plugged in with the chip answering and the charge current at
+// most YK_BOARD_CAL_MAX_MA (full, or the last of the constant-voltage stage: little drop between where the two read),
+// both readings within YK_BOARD_CAL_LO_MV..HI_MV: YK_BOARD_CAL_SAMPLES of them, at least YK_BOARD_CAL_GAP_MS apart (so
+// over 2 minutes), their median. A k outside YK_BOARD_CAL_MIN..MAX is not used. Once a plugging (unplugging starts
+// again). Every ADC reading of the cell is then multiplied by it, plugged in or not; never calibrated: k = 1, as before.
+#define YK_BOARD_CAL_ONE 10000
+#define YK_BOARD_CAL_MIN 9200
+#define YK_BOARD_CAL_MAX 10800
+#define YK_BOARD_CAL_SAMPLES 8
+#define YK_BOARD_CAL_GAP_MS 17143          // 2 minutes over the 7 gaps between 8 samples
+#define YK_BOARD_CAL_MAX_MA 100
+#define YK_BOARD_CAL_LO_MV 3300
+#define YK_BOARD_CAL_HI_MV 4500
+#define YK_BOARD_CAL_WRITE_PERMILLE 3      // stored again only when 0.3 % off the one kept: flash written seldom
+typedef enum { YK_BOARD_CAL_NONE, YK_BOARD_CAL_READY, YK_BOARD_CAL_OUT_OF_RANGE } yk_board_cal_result_t;
+typedef struct {
+    bool usb, done;  // done: this plugging gave its k (or one out of range): nothing more until unplugged
+    int n;
+    int ratio[YK_BOARD_CAL_SAMPLES];  // chip / ADC, in YK_BOARD_CAL_ONE parts
+    int64_t last_ms;
+} yk_board_cal_t;
+// One reading (now, USB present, the chip's mV and its charge current, -1 not read, and the ADC's mV uncalibrated):
+// READY with *k once the samples are in, OUT_OF_RANGE (*k the median) when it is not believable; NONE meanwhile.
+yk_board_cal_result_t yk_board_cal_feed(yk_board_cal_t *c, int64_t now_ms, bool usb, int chip_mv, int charge_ma,
+                                        int adc_mv, int *k);
+bool yk_board_cal_k_ok(int k);
+// A new k worth writing over the one kept (`stored`, YK_BOARD_CAL_ONE when none): at least 0.3 % off it.
+bool yk_board_cal_should_write(int stored, int k);
+// The ADC's mV with k applied (rounded).
+int yk_board_cal_apply(int mv, int k);
 // The level while charging: the cell reads higher under charge current, so the rise is taken off (YK_BOARD_CHARGE_RISE_MV)
-// and the level stays below 100 until the charger stops (full: no rise, the resting curve says 100).
+// and the level stays below 100 until the charger stops (full: no rise, the resting curve says 100). Kept at 120 for the
+// 4.4 V cell (0.3): the logs have the charge current (0.45–0.66 A by the chip, r12-night 11-19) but no reading at rest
+// beside one under charge, to take the rise from; the factory's 0.2 A (11-24) would make it smaller. Measured: 0.3 候选版.
 #define YK_BOARD_CHARGE_RISE_MV 120
 int yk_board_battery_level(int mv, bool charging);
-// Full while on USB: the cell at the charger's end voltage (4.15 V and up).
+// Full while on USB, guessed from the voltage when the chip does not answer: 4.20 V and up, the curve's 100 % (the
+// factory 11-26; YK_BOARD_BATT_FULL_MV). 4.30 V in 0.3 before it, 4.15 V before 0.3 (a 4.2 V cell).
+#define YK_BOARD_BATT_TOP_MV 4200
 bool yk_board_battery_full(int mv);
+// The cell's full voltage, the SW6106's 0x3B setting it must have (BSET 30 kΩ to ground): another one at start is
+// warned of, as a board or a cell that was changed without anyone noticing (the table here is this cell's).
+#define YK_BOARD_CELL_FULL_MV 4400
 
 // What the round screen says about the battery (docs/delivery/2026-10-31-battery-display.md 4): charging and full as
 // the SW6106 says (register 0x11, bit 4: its charger on), the number smoothed. Fed every reading by board_battery().
@@ -46,9 +94,29 @@ bool yk_board_battery_full(int mv);
 #define YK_BOARD_BATT_STEP_MS 9500      // the number moves at most 1 a reading, and not again within 10 s (0.5 s slack)
 #define YK_BOARD_BATT_GRACE_MS 60000    // just plugged in: the chip may not have started yet, taken as charging
 #define YK_BOARD_BATT_STOP_MS 60000     // the charger off below the top this long: stopped
-#define YK_BOARD_BATT_FULL_MV 4100      // the charger off with the reading or the average at or above this: full
-#define YK_BOARD_BATT_LOW_MV 3300       // charging below this: 「电量很低，正在充电」, no number
-#define YK_BOARD_BATT_NO_RISE_MS 1800000 // plugged in 30 min, still under YK_BOARD_BATT_LOW_MV: may be faulty
+// The charger off with the reading or the average at or above this: full, and the curve's 100 % (yk_board_logic.c's
+// last point is this): a charge that ended anywhere over it shows 100, never stuck under it (the factory 11-26: the end
+// is about 4.3 V, not always the same; 455d read 4368 full). Under it with the charger off: stopped. 4250 in 0.3 before
+// the factory's word, 4100 before 0.3 (a 4.2 V cell).
+#define YK_BOARD_BATT_FULL_MV 4200
+// 「电量很低，正在充电」 (`low`, no number): charging, and the number's own reckoning (the average, the charging rise
+// taken off) on the table's 0 % (under 1 %: 3.50 V and under, the table's 0..1 % step being 3.45-3.50 V). So charging
+// never shows 0 %: under 1 % the words, from 1 % the number (固件总策划 11-26; before it, the raw average under 3.30 V,
+// which left the raw 3.30-3.57 V showing 0 %).
+// 「电池可能有问题」 (the fault, NO_RISE): the raw average still under YK_BOARD_BATT_FAULT_MV after
+// YK_BOARD_BATT_NO_RISE_MS plugged in. About the cell, not the table: a good cell charging 30 minutes reads well over
+// 3.3 V with the charging rise on it, and a higher line would be told on a computer's small USB current, where the
+// words would frighten for nothing. Kept at 3.30 V when the table's 0 % went to 3.45 V (固件总策划 11-26).
+#define YK_BOARD_BATT_FAULT_MV 3300
+// Full while still charging (项目总策划 11-26, from the factory's word that 4.2 V is full): the chip answering and
+// charging, plugged in past the grace, and this reading and the average both at or over YK_BOARD_BATT_FULL_MV with the
+// charging rise taken off, without a break for YK_BOARD_BATT_TOP_HOLD_MS: full, as if the chip had said so (kept until
+// unplugged; the number goes up 1 a reading to 100, the report says full). The charge's constant-voltage stage holds the
+// cell there a long while: without this it read 99 until the chip stopped (truly at about 80-odd %). A reading under it
+// starts the count again; one alone over it (a spike: the average still under) does not start it. Never when the chip
+// does not answer (unknown is never full).
+#define YK_BOARD_BATT_TOP_HOLD_MS 60000
+#define YK_BOARD_BATT_NO_RISE_MS 1800000 // plugged in 30 min, still under YK_BOARD_BATT_FAULT_MV: may be faulty
 typedef enum {
     YK_BOARD_BATT_DISCHARGING,  // on the battery
     YK_BOARD_BATT_CHARGING,     // plugged in, the chip charging (or the first minute, before it starts)
@@ -64,13 +132,15 @@ typedef struct {
     int percent;    // the number on the screen: smoothed, 99 at most until full
     yk_board_batt_state_t state;
     bool charging;  // the chip charging (guessed when it did not answer)
-    bool low;       // charging below YK_BOARD_BATT_LOW_MV
+    bool low;       // charging, the number's reckoning on the table's 0 %: 「电量很低，正在充电」
     yk_board_batt_fault_t fault;  // stays until unplugged: told once a plugging
     // Kept between readings.
     bool started, usb;
     int ring[YK_BOARD_BATT_AVG], count, next;
     int64_t step_ms, plug_ms, off_ms;  // off_ms: since when the charger is off, -1 while on
     bool full;
+    bool top_held;      // charging at the top (YK_BOARD_BATT_TOP_HOLD_MS's count) since top_ms
+    int64_t top_ms;
 } yk_board_batt_t;
 // One reading: now (monotonic ms), the cell's voltage (ADC, mV), USB present, and SW6106 0x11 (-1 when it did not
 // answer). The first reading after start is taken as it is; after that the number moves 1 at most a reading (10 s
@@ -82,6 +152,8 @@ const char *yk_board_batt_state_name(yk_board_batt_state_t state);
 const char *yk_board_batt_fault_name(yk_board_batt_fault_t fault);
 // The charge current the SW6106 measures, mA: ((0x18[3:0] << 8) + 0x17) x 25 / 7 (RG006 v1.2).
 int yk_board_charge_ma(uint8_t reg17, uint8_t reg18);
+// ... and the discharge current, mA: ((0x18[7:4] << 8) + 0x19) x 25 / 7 (the same register's high nibble; 固件总策划 11-26).
+int yk_board_discharge_ma(uint8_t reg19, uint8_t reg18);
 // 0x3B (read-only bits from the chip's BSET pin or OTP): bits 3-2 the voltage it charges to, 4200/4300/4350/4400 mV;
 // bit 7 the current it stops at, 300 or 200 mA.
 int yk_board_full_mv(uint8_t reg3b);
@@ -117,9 +189,10 @@ yk_charge_limit_t yk_board_charge_limit(int (*read)(void *ctx, uint8_t reg, uint
 // "set", "already", "no_read", "write_failed", "mismatch": the log line's result.
 const char *yk_board_charge_result_name(yk_charge_result_t result);
 
+
 // The shared preferences (P10): the valid range of each, a bad stored value reading as the default.
-// YK_PREF_BUDDY (0.1.12, docs/delivery/2026-11-06-形象设计.md 8): who talks with you, 0 Pip, 3 Mote, 4 Dial, 5 Bloom
-// (BOARD_BUDDY_*); any other value, 1 and 2 (retired) too, reads and is set as Pip. YK_PREF_COLORWAY (Yay 0.1.19 4.7):
+// YK_PREF_BUDDY (0.1.12, docs/delivery/2026-11-06-形象设计.md 8): who talks with you, 0 Pip, 3 Mote, 4 Dial, 5 Bloom,
+// 6 the account's own buddy (Yay 0.3, BOARD_BUDDY_OWN); any other value, 1 and 2 (retired) too, reads and is set as Pip. YK_PREF_COLORWAY (Yay 0.1.19 4.7):
 // the accent's colourway, 0..4 (BOARD_COLORWAY_*); any other value reads and is set as the original. Added at the end:
 // the others keep their numbers.
 typedef enum { YK_PREF_VOLUME, YK_PREF_BRIGHTNESS, YK_PREF_SCREEN_OFF, YK_PREF_BUDDY, YK_PREF_COLORWAY } yk_pref_t;
@@ -132,6 +205,11 @@ int yk_board_pref_read(yk_pref_t which, int stored);
 // spaces, starting with a letter or '<'. Anything else is not one (a bad value reads as not written).
 #define YK_PREF_TZ_MAX 64
 bool yk_board_tz_ok(const char *posix);
+// The buddy's name (Yay 0.3, key `buddy_name`; device.ts BUDDY_SET_NAME_BYTES): what buddy.set's `name` gave it, UTF-8,
+// 1 to YK_PREF_BUDDY_NAME_BYTES bytes, whole characters, no control characters. Anything else is not one (none kept:
+// the buddy's own name). Whether the font draws it is the main firmware's to see first (it has the font up).
+#define YK_PREF_BUDDY_NAME_BYTES 24
+bool yk_board_buddy_name_ok(const char *name);
 // The device's language (0.1.17, key `lang`; docs/delivery/2026-11-06-登录与开箱.md 5.4, 7): as the platform says it
 // ("zh-Hans", "en", "ja", "es-419"): 2 to YK_PREF_LANG_MAX - 1 characters, a letter first, then letters, digits and '-'.
 // Anything else is not one (a bad value reads as not written).

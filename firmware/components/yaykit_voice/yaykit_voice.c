@@ -47,17 +47,9 @@ esp_err_t yk_voice_init(int max_seconds) {
 static void capture_task(void *arg) {
     (void)arg;
     esp_codec_dev_handle_t mic = audio_mic();
-    esp_codec_dev_sample_info_t fs = {
-        .sample_rate = RATE,
-        .channel = SLOTS,
-        .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1) |
-                        ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3),
-        .bits_per_sample = 16,
-    };
-    esp_log_level_set("i2s_common", ESP_LOG_NONE);  // "channel not enabled" on reopen is harmless
-    bool open = mic && esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK;
-    esp_log_level_set("i2s_common", ESP_LOG_ERROR);
-    if (open) esp_codec_dev_set_in_gain(mic, GAIN_DB);
+    // The ES7210 is set up once and stays so (audio.h): listening is the I2S receive channel alone.
+    bool open = mic && audio_mic_setup() == ESP_OK && audio_mic_set_gain(GAIN_DB) == ESP_OK &&
+                audio_mic_listen(true) == ESP_OK;
     failed = !open;
     int16_t *out = (int16_t *)(wav + YK_WAV_HEADER_BYTES);
     while (open && !stop_requested && recorded + FRAME * 2 <= capacity) {
@@ -70,7 +62,7 @@ static void capture_task(void *arg) {
         level = yk_wav_level(dst, FRAME);
         recorded += FRAME * 2;
     }
-    if (open) esp_codec_dev_close(mic);
+    if (open) audio_mic_listen(false);
     yk_wav_header(wav, RATE, (uint32_t)recorded);
     level = 0;
     recording = false;

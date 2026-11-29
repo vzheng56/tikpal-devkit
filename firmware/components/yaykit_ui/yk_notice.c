@@ -21,7 +21,7 @@ yk_notice_line_t *yk_notice_create(lv_obj_t *parent, int y) {
     if (!n) return NULL;
     n->label = lv_label_create(parent);
     lv_label_set_text(n->label, "");
-    const int cy = y ? y : 360;
+    const int cy = y ? y : YK_NOTICE_Y;
     // The width the circle allows at this height (spec 2): never wider than 400.
     lv_obj_set_width(n->label, 400);
     lv_obj_set_pos(n->label, YK_CX - 200, cy - YK_SIZE_STATUS);

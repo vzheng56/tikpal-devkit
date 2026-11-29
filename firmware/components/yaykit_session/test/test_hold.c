@@ -55,6 +55,7 @@ BaseType_t xTaskCreatePinnedToCore(void (*fn)(void *), const char *name, uint32_
     *created = &s_mutex;  // the test runs session_task() itself
     return pdPASS;
 }
+unsigned uxTaskGetStackHighWaterMark(TaskHandle_t task) { (void)task; return 2048; }
 
 // ---- the rest of ESP-IDF
 

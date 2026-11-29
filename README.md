@@ -1,6 +1,6 @@
 # Tikpal 开发包
 
-给 Tikpal Voice（带圆屏的语音设备）做应用（扩展固件）用的开发包：公共组件的源码、应用模板、写进圆屏和看日志的工具，加一条 `kit` 命令。应用装在圆屏的位置 2、3 上，由 Tikpal 主固件打开，双击侧键开应用环回到主固件。
+给 Tikpal Voice（带圆形屏幕的语音设备）做应用（扩展固件）用的开发包：公共组件的源码、应用模板、写进 Tikpal Voice 和看日志的工具，加一条 `kit` 命令。应用装在 Tikpal Voice 的位置 2、3 上，由 Tikpal 主固件打开，双击侧键开应用环回到主固件。
 
 > **不收 PR。** 应用在开发者平台 [developer.tikpal.ai](https://developer.tikpal.ai) 上建、交审核，代码放在你自己的仓库里；要改开发包，开「需求」单。流程见 [AGENTS.md](AGENTS.md)。
 > **No pull requests.** Make your app and submit it for review on the developer platform,
@@ -32,9 +32,9 @@ claude plugin install tikpal@tikpal
 插件和 `./kit login` 各登录一次。
 <!-- /tikpal-plugin -->
 
-## 从零到第一次写进圆屏
+## 从零到第一次写进 Tikpal Voice
 
-要一台 Mac（Linux 也行）、一台测试圆屏（装着 Tikpal 主固件，正式版就行）和一根 USB-C 线。
+要一台 Mac（Linux 也行）、一台测试用的 Tikpal Voice（装着 Tikpal 主固件，正式版就行）和一根 USB-C 线。
 
 ```bash
 git clone https://github.com/vzheng56/tikpal-devkit.git
@@ -47,7 +47,7 @@ cd my-timer
 ./kit logs               # 看日志；./kit snap 截图，./kit heap 看内存
 ```
 
-- 写进去不用签名，也不用任何密钥：USB 写的位置圆屏直接能开（正式版主固件也一样）。上商城的那份由我们审过以后签名。
+- 写进去不用签名，也不用任何密钥：USB 写的位置 Tikpal Voice 直接能开（正式版主固件也一样）。上商城的那份由我们审过以后签名。
 - 只写位置 2、3，不擦别的；位置 1 是 Tikpal 主固件，恢复器在出厂位置，都碰不到。
 - 应用仓库里的 `devkit/` 是这个开发包（git 子模块），钉在建应用时的版本。别改它：组件缺什么，开「需求」单，我们做进下一版开发包。
 
@@ -56,10 +56,10 @@ cd my-timer
 | 先读 | 讲什么 |
 |---|---|
 | [AGENTS.md](AGENTS.md) | 完整流程：七步、每步交什么、不能做的事（写给帮你写应用的 AI，人也照着走） |
-| [上手](docs/getting-started.md) | 从零到第一次写进圆屏，出问题了怎么办 |
+| [上手](docs/getting-started.md) | 从零到第一次写进 Tikpal Voice，出问题了怎么办 |
 | [从想法到上架](docs/from-idea-to-store.md) | 一个应用从想法到用户能装上的七步，你做哪些、我们做哪些，在开发者平台上怎么交 |
 | [应用开发指南](docs/app-guide.md) | 资源归谁、启动顺序、启动参数和结果、侧键、组件速查、内存、版本 |
-| [圆屏设计规范](docs/round-screen-design.md) | 颜色、字号、安全圆、边缘环、提示、动效、文案 |
+| [应用设计规范](docs/round-screen-design.md) | 颜色、字号、安全圆、边缘环、提示、动效、文案 |
 | [app.json](docs/app-json.md) | 应用清单的每个字段 |
 | [设备公共 API](docs/device-api.md) | 云能力怎么用、权限、规矩 |
 | [兼容检查清单](docs/checklist.md) | 自测和审核都照它 |
@@ -80,8 +80,8 @@ cd my-timer
 | `firmware/components/` | 公共组件，带源码，只读 |
 | `firmware/assets/` | 伙伴的图：`yaykit_ui` 编进去用 |
 | `firmware/_template/` | 应用模板：一个能跑的计数器，带 `app.json` 和主机测试；`kit new` 从它起步 |
-| `firmware/partitions/` | 圆屏的分区表（yaykit-v1） |
-| `firmware/tools/yay_dev.py` | 写进圆屏、看日志、截图、看内存（`kit` 用它） |
+| `firmware/partitions/` | Tikpal Voice 的分区表（yaykit-v1） |
+| `firmware/tools/yay_dev.py` | 写进 Tikpal Voice、看日志、截图、看内存（`kit` 用它） |
 | `tools/` | `./kit check` 的检查（`check_app.py`）；`./kit submit` 打提交包、登录了就交审（`submit_app.py`）；`./kit login`、`logout`、`status`、`mcp` 跟开发者平台打交道（`developer.py`）；比两份镜像是不是同一份代码（`compare_images.py`：Mac 和 Linux 编的只差 ELF 哈希和两处校验）；审核重编时把产物封给 Tikpal 的审核机（`seal_artifact.py`，`Rebuild` 工作流用） |
 | `review/` | 审核用的系统函数名单（`symbols.json`）：平台的机器审照它查你的固件调了什么，你本地也能照它看；审核机的公钥（`rebuild-seal.pub`）：这个仓库是公开的，重编你的应用留下的产物（源码清单、ELF、编译输出）只封给审核机看 |
 | `config/` | 编译设置：应用仓库用的（`app.defaults`），提交用的那份（`release.defaults`） |
@@ -94,4 +94,4 @@ cd my-timer
 
 ## 名字里的 yaykit、yk、yay
 
-开发包原名 Yaykit。代码里的 `yaykit_*` 组件和头文件、`yk_*` 接口、项目名前缀 `yaykit_<slug>`、启动横幅 `YAYKIT_<SLUG>_READY`、控制台命令 `yk`、`yay`、`app.json` 的 `minYay` 和 `devkit.json`、`./kit version` 的 `yay`（Tikpal 主固件的版本）、环境变量 `YAYKIT_PORT` 都是内部名字，换牌后不变：圆屏、工具和审核都认它们。照模板写，别改。
+开发包原名 Yaykit。代码里的 `yaykit_*` 组件和头文件、`yk_*` 接口、项目名前缀 `yaykit_<slug>`、启动横幅 `YAYKIT_<SLUG>_READY`、控制台命令 `yk`、`yay`、`app.json` 的 `minYay` 和 `devkit.json`、`./kit version` 的 `yay`（Tikpal 主固件的版本）、环境变量 `YAYKIT_PORT` 都是内部名字，换牌后不变：Tikpal Voice、工具和审核都认它们。照模板写，别改。

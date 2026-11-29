@@ -10,12 +10,13 @@ const char *yk_buddy_id(int buddy) {
     case YK_BUDDY_MOTE: return "mote";
     case YK_BUDDY_DIAL: return "dial";
     case YK_BUDDY_BLOOM: return "bloom";
+    case YK_BUDDY_OWN: return "own";
     default: return "pip";
     }
 }
 
 int yk_buddy_from_id(const char *id) {
-    static const int ALL[] = {YK_BUDDY_PIP, YK_BUDDY_MOTE, YK_BUDDY_DIAL, YK_BUDDY_BLOOM};
+    static const int ALL[] = {YK_BUDDY_PIP, YK_BUDDY_MOTE, YK_BUDDY_DIAL, YK_BUDDY_BLOOM, YK_BUDDY_OWN};
     for (size_t i = 0; id && i < sizeof(ALL) / sizeof(ALL[0]); i++)
         if (!strcmp(id, yk_buddy_id(ALL[i]))) return ALL[i];
     return -1;

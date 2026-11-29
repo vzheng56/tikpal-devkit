@@ -36,12 +36,12 @@ Tikpal 开发包 ${VERSION}（Tikpal 主固件 $(field yay) 起，接口级别 $
   ./kit build [--release]       编译，再跑主机测试；--release 是提交用的那份（不带开发命令）
   ./kit test                    只跑主机测试（不用 ESP-IDF）
   ./kit install --slot 2|3 [--release] [--no-open]
-                                USB 写进测试圆屏的位置 2 或 3，写完直接打开（不擦别的，不用签名）
-  ./kit logs [秒数]             看圆屏的日志（默认 30 秒）
-  ./kit snap [文件.png]         截一张圆屏的图
+                                USB 写进测试用的 Tikpal Voice 的位置 2 或 3，写完直接打开（不擦别的，不用签名）
+  ./kit logs [秒数]             看 Tikpal Voice 的日志（默认 30 秒）
+  ./kit snap [文件.png]         截一张 Tikpal Voice 屏幕的图
   ./kit heap                    看内存（底线读 ./kit info 的 heap.internalMinSinceReady：不低于 40,000 字节）
-  ./kit info                    圆屏上现在跑的是什么
-                                插着不止一台圆屏时，用 YAYKIT_PORT=/dev/cu.usbmodem… 选一台
+  ./kit info                    Tikpal Voice 上现在跑的是什么
+                                插着不止一台 Tikpal Voice 时，用 YAYKIT_PORT=/dev/cu.usbmodem… 选一台
   ./kit check                   提交前的检查：清单、版本、开发包没改过、改动都提交了、提交用的那份编过且合规
   ./kit submit --notes <这一版做了什么> [--no-upload] [--miniapp-only] [--ci-sha <SHA-256>]
                                 打提交包 <slug>-<版本>.tikpal（源码、清单、镜像、小程序、自测报告）；登录了就上传、交审，
@@ -218,6 +218,22 @@ app_dir() {
   die "这里不是应用目录（找不到 app.json）：先 kit new，或者 cd 到应用里"
 }
 
+# The app's copies of the kit's skills (.claude/skills/, made by `kit new`) are the kit's: when the app moves to another
+# kit, they are put in again from it. `./kit update` does it from 1.13 on; an update by an older kit did not, so a build
+# while devkit/ is moved and not committed yet does it too. Never in a committed tree (the app's CI, the review's
+# rebuild), so a build there changes nothing. Only an app that keeps skills there (.claude/skills/ exists) gets them.
+skills_fresh() {
+  local app="$1" version="$2" skill
+  [ -d "$app/.claude/skills" ] || return 0
+  for skill in tikpal-app tikpal-review; do
+    [ -d "$KIT/skills/${skill}" ] || continue
+    diff -rq "$KIT/skills/${skill}" "$app/.claude/skills/${skill}" >/dev/null 2>&1 && continue
+    rm -rf "$app/.claude/skills/${skill}"
+    cp -R "$KIT/skills/${skill}" "$app/.claude/skills/"
+    say "AI 用的技能 ${skill} 换成了开发包 ${version} 的那份（.claude/skills/${skill}，还没提交）。"
+  done
+}
+
 cmd_test() {
   local app
   app=$(app_dir)
@@ -249,6 +265,9 @@ cmd_build() {
   for f in ${defaults//;/ }; do
     if [ -f "$build/sdkconfig" ] && [ "$f" -nt "$build/sdkconfig" ]; then rm -f "$build/sdkconfig"; fi
   done
+  # devkit/ moved (by ./kit update) and not committed: git diff exits 1 (0 is unmoved). Only in the app's own repository:
+  # outside one, git diff compares two paths instead.
+  if [ -e "$app/.git" ]; then git -C "$app" diff --quiet HEAD -- devkit 2>/dev/null || [ $? != 1 ] || skills_fresh "$app" "$VERSION"; fi
   idf.py -C "$app" -B "$build" -D "SDKCONFIG=$build/sdkconfig" -D "SDKCONFIG_DEFAULTS=$defaults" build
   cmd_test
   local bin size
@@ -275,6 +294,7 @@ cmd_update() {
     git -C "$app" add .gitmodules
     say "开发包的地址改成了 https://github.com/vzheng56/tikpal-devkit（旧地址也还能用）。"
   fi
+  skills_fresh "$app" "$want"
   say "开发包换成了 ${want}（还没提交）。先 ./kit build 和自测，没问题再 git commit。"
 }
 
@@ -286,7 +306,7 @@ dev() {
     port=(--port "$YAYKIT_PORT")
   else
     n=$(ls /dev/cu.usbmodem* /dev/ttyACM* 2>/dev/null | wc -l | tr -d ' ')
-    [ "$n" -le 1 ] || die "插着 ${n} 台圆屏：YAYKIT_PORT=<其中一台> ./kit …（ls /dev/cu.usbmodem* /dev/ttyACM* 看有哪些）"
+    [ "$n" -le 1 ] || die "插着 ${n} 台 Tikpal Voice：YAYKIT_PORT=<其中一台> ./kit …（ls /dev/cu.usbmodem* /dev/ttyACM* 看有哪些）"
   fi
   python "$KIT/firmware/tools/yay_dev.py" ${port[@]+"${port[@]}"} "$@"
 }

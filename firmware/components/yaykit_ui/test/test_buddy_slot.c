@@ -22,6 +22,11 @@ static void test_values(void) {
     for (int i = 0; i < 4; i++) CHECK(yk_buddy_from_id(yk_buddy_id(all[i])) == all[i]);
     CHECK(!strcmp(yk_buddy_id(1), "pip") && !strcmp(yk_buddy_id(2), "pip") && !strcmp(yk_buddy_id(99), "pip"));
     CHECK(yk_buddy_from_id("wow") == -1 && yk_buddy_from_id(NULL) == -1 && yk_buddy_from_id("") == -1);
+    // Yay 0.3: the account's own buddy, 6, "own" both ways (its pack's figure is "own").
+    CHECK(YK_BUDDY_OWN == 6 && !strcmp(yk_buddy_id(YK_BUDDY_OWN), "own") && yk_buddy_from_id("own") == YK_BUDDY_OWN);
+    CHECK(!strcmp(yk_buddy_id(7), "pip"));
+    // One pack size for every limit: a slot less its head's sector (651,264; device.ts OWN_BUDDY_PACK_MAX_BYTES).
+    CHECK(YK_BUDDY_PACK_MAX == 651264u && YK_BUDDY_PACK_AT + YK_BUDDY_PACK_MAX == YK_BUDDY_SLOT_BYTES);
 }
 
 static void test_layout(void) {

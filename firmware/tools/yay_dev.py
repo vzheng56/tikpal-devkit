@@ -15,6 +15,9 @@ erases anything. Opening the port may restart the device once; that changes no d
   yay_dev.py snap <out.png>
   yay_dev.py motion-log <seconds> <out.csv>             (firmware with yaykit_motion's console: `motion log`, saved
                                                           as CSV for yaykit_motion/test/motion)
+  yay_dev.py batt-log <out.txt>                          (main firmware, development builds: the bench's discharge
+                                                          log, `yay battery log dump`, copied off the TF card over USB:
+                                                          missing lines counted, the counts checked, pulled again once)
   yay_dev.py rec <ms> <out.wav> [raw|plain|nsonly]       (main firmware: the audio front end's output, or raw TDM)
   yay_dev.py clip <16 kHz mono wav> | firstword [trials] [full|plain|nsonly] [last.wav]
                                                          (main firmware, development builds: the first-word
@@ -33,6 +36,8 @@ the recovery, streams the image into the slot, then restarts (the recovery hands
 boots the slot. Slots are numbered 1-3 as on the device (slot 1 is Yay).
 """
 import base64, glob, json, os, struct, sys, time, zlib
+
+import batt_log  # noqa: E402  (beside this file: the dump's lines read back, host tested)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'launcher', 'tools'))
 from install_usb import Console, install  # noqa: E402
@@ -221,6 +226,36 @@ def cmd_motion_log(con, seconds, out):
     with open(out, 'w') as f:
         f.write('t_us,ax,ay,az,gx,gy,gz\n' + ''.join(r + '\n' for r in rows))
     print(f'motion-log: {len(rows)} samples, {missing} missing -> {out}', file=sys.stderr)
+
+
+def batt_log_once(con):
+    """One `yay battery log dump`: batt_log.parse's result for the console's lines up to BATTLOG_END (2 minutes at most:
+    a night's log is about 1,000 lines, a few seconds)."""
+    con.s.reset_input_buffer()
+    send(con, 'yay battery log dump')
+    lines = []
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        line = con.s.readline().decode('utf-8', 'replace').rstrip('\r\n')
+        if line:
+            lines.append(line)
+        if line.startswith('BATTLOG_END') or line.startswith('BATTLOG_ERROR'):
+            break
+    return batt_log.parse(lines)
+
+
+def cmd_batt_log(con, out):
+    """The bench's discharge log into `out`, line for line as on the card; pulled again once when it did not come
+    whole, then given up with why."""
+    for attempt in range(2):
+        got = batt_log_once(con)
+        if got['ok']:
+            with open(out, 'w') as f:
+                f.write(''.join(r + '\n' for r in got['rows']))
+            print(f"batt-log: {len(got['rows'])} lines, {got['bytes']} bytes -> {out}", file=sys.stderr)
+            return
+        print(f"batt-log: try {attempt + 1}: {'; '.join(got['problems'])}", file=sys.stderr)
+    sys.exit('batt-log: not copied whole twice: ' + '; '.join(got['problems']))
 
 
 def cmd_snap(con, out):
@@ -470,6 +505,8 @@ def main():
         cmd_snap(con, rest[0])
     elif cmd == 'motion-log':
         cmd_motion_log(con, int(rest[0]), rest[1])
+    elif cmd == 'batt-log':
+        cmd_batt_log(con, rest[0])
     elif cmd == 'rec':
         cmd_rec(con, rest[0], rest[1], rest[2] if len(rest) > 2 else '')
     elif cmd == 'bridge':

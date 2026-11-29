@@ -70,6 +70,16 @@ bool yk_cloud_setting(const char *key, char *out, size_t size);
 /** POST /device/v1/asr: WAV or Ogg Opus within the app's asr limits; `language` NULL for the app's first. */
 esp_err_t yk_cloud_asr(const uint8_t *audio, size_t len, yk_cloud_format_t format, const char *language,
                        yk_cloud_asr_t *out, const char **code);
+/** 两套部署 · 语音单独同意 (开发包 1.13): why the last yk_cloud_asr() was refused, read from the answer's body
+ *  (yk_api_error_consent). YK_CLOUD_CONSENT_VOICE only when it was HTTP 403 {"error":"OPERATION_NOT_ALLOWED",
+ *  "consent":"voice"}: on a side that asks voice consent (mainland China, consent.ts VOICE_CONSENT_GATES.device) the
+ *  account has not agreed to voice yet. Show YK_NOTICE_VOICE_CONSENT (yk_notice.h) then; do not retry by yourself, ask
+ *  again when the user next speaks. NONE for anything else: a success, no answer, another refusal, OPERATION_NOT_ALLOWED
+ *  without it (the app not allowed asr, a frozen account), a value this firmware does not know. Overseas never sends it:
+ *  there this is always NONE. *code is as before (OPERATION_NOT_ALLOWED either way) and nothing is sent again for it;
+ *  an app that never reads this takes the refusal as "not allowed", as ever. Each yk_cloud_asr() sets it, nothing else
+ *  does. From the task that makes the calls, right after one. */
+yk_cloud_consent_t yk_cloud_asr_consent(void);
 /** POST /device/v1/llm/chat: `on_delta` for each piece of the answer, then `done` (may be NULL). ESP_FAIL with the
  *  error event's code, or NETWORK when the stream stops before its done event. */
 esp_err_t yk_cloud_chat(const yk_cloud_chat_t *request, yk_cloud_delta_fn on_delta, void *ctx, yk_cloud_chat_done_t *done,
@@ -86,16 +96,39 @@ esp_err_t yk_cloud_scene(const char *path, const char *content_type, const uint8
 
 /** POST /device/v1/files: registers (or resumes) a file; `out` holds the next part URLs (yk_cloud_file_free). */
 esp_err_t yk_cloud_file_register(const yk_cloud_file_info_t *info, yk_cloud_file_t *out, const char **code);
+/** 两套部署 · 语音单独同意 (开发包 1.13): why the last yk_cloud_file_register() was refused, read as yk_cloud_asr_consent()
+ *  reads it: YK_CLOUD_CONSENT_VOICE only for HTTP 403 {"error":"OPERATION_NOT_ALLOWED","consent":"voice"} (mainland
+ *  China, a recording, kind "recording", while the account has not agreed to voice: consent.ts VOICE_CONSENT_GATES.upload).
+ *  Keep the recording on the card and register it again later, not at once; YK_NOTICE_VOICE_CONSENT says why. NONE for
+ *  anything else. Overseas never sends it: always NONE there. *code is as before; an app that never reads this takes the
+ *  refusal as "not allowed", as ever. Each yk_cloud_file_register() sets it, nothing else does. From the task that makes
+ *  the calls, right after one. */
+yk_cloud_consent_t yk_cloud_file_register_consent(void);
 /** Reads `bytes` bytes of the file from `offset` into `buf` (at most `len`); returns the count, or -1. */
 typedef int (*yk_cloud_read_fn)(void *ctx, int64_t offset, uint8_t *buf, size_t len);
 /** PUTs one part straight to storage from `read`. UPLOAD_REFUSED: the URL expired or the length was wrong. */
 esp_err_t yk_cloud_file_upload(const yk_cloud_part_t *part, yk_cloud_read_fn read, void *ctx, const char **code);
 /** POST /device/v1/files/:id/complete. FILE_INCOMPLETE: register again for the missing parts. */
 esp_err_t yk_cloud_file_complete(const char *id, yk_cloud_file_t *out, const char **code);
+/** 两套部署 · 语音单独同意 (开发包 1.13): why the last yk_cloud_file_complete() was refused, read as yk_cloud_asr_consent()
+ *  reads it: YK_CLOUD_CONSENT_VOICE only for HTTP 403 {"error":"OPERATION_NOT_ALLOWED","consent":"voice"} (mainland
+ *  China, a recording's completion while the account has not agreed to voice, also when it was withdrawn halfway through
+ *  the upload: consent.ts VOICE_CONSENT_GATES.upload; the parts already sent stay). Keep the recording and complete it
+ *  later, not at once; YK_NOTICE_VOICE_CONSENT says why. NONE for anything else. Overseas never sends it: always NONE
+ *  there. *code is as before; an app that never reads this takes the refusal as "not allowed", as ever. Each
+ *  yk_cloud_file_complete() sets it, nothing else does. From the task that makes the calls, right after one. */
+yk_cloud_consent_t yk_cloud_file_complete_consent(void);
 /** GET /device/v1/files/:id: bytes received, state, transcription. */
 esp_err_t yk_cloud_file_status(const char *id, yk_cloud_file_t *out, const char **code);
 /** POST /device/v1/files/:id/transcribe, in `language` (NULL: the one asked last). */
 esp_err_t yk_cloud_file_transcribe(const char *id, const char *language, yk_cloud_file_t *out, const char **code);
+/** 两套部署 · 语音单独同意 (开发包 1.13): why the last yk_cloud_file_transcribe() was refused, read as
+ *  yk_cloud_asr_consent() reads it: YK_CLOUD_CONSENT_VOICE only for HTTP 403 {"error":"OPERATION_NOT_ALLOWED",
+ *  "consent":"voice"} (mainland China, the account has not agreed to voice yet: show YK_NOTICE_VOICE_CONSENT, keep the
+ *  file, ask again later), NONE for anything else. Overseas never sends it: always NONE there. *code is as before; an
+ *  app that never reads this takes the refusal as "not allowed", as ever. Each yk_cloud_file_transcribe() sets it,
+ *  nothing else does. From the task that makes the calls, right after one. */
+yk_cloud_consent_t yk_cloud_file_transcribe_consent(void);
 /** DELETE /device/v1/files/:id: the audio and its text go; the device should not send it again. */
 esp_err_t yk_cloud_file_delete(const char *id, const char **code);
 

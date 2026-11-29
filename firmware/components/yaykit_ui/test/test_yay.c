@@ -212,6 +212,72 @@ static void test_paper(void) {
     free((void *)bloom.data);
 }
 
+/** Every picture of `f`'s palette coloured, its alpha all the way from 0 to 255 (figure_maker leaves it all 0). */
+static void tint(const yk_figure_t *f) {
+    uint8_t *p = (uint8_t *)f->data;
+    const int pictures = p[52] | p[53] << 8;
+    for (int i = 0; i < pictures; i++) {
+        const uint8_t *e = p + PICTURE_TABLE + i * PICTURE_BYTES;
+        const uint32_t at = (uint32_t)e[20] | (uint32_t)e[21] << 8 | (uint32_t)e[22] << 16 | (uint32_t)e[23] << 24;
+        uint8_t *pal = p + at + 12;
+        for (int k = 0; k < 256; k++)
+            pal[4 * k] = (uint8_t)k, pal[4 * k + 1] = (uint8_t)(255 - k), pal[4 * k + 2] = (uint8_t)(k * 3), pal[4 * k + 3] = (uint8_t)k;
+    }
+}
+
+/** Patch `i` of `y` is shown as `cf`, each pixel the palette's colour (and, RGB565A8, its alpha) for its index. */
+static bool patch_is(const yk_yay_t *y, int i, unsigned cf) {
+    const figure_t *g = figure_of(y);
+    if (!g || !g->shown[i]) return false;
+    const lv_image_dsc_t *d = &g->dsc[i];
+    const uint32_t n = (uint32_t)d->header.w * d->header.h;
+    const bool clear = cf == LV_COLOR_FORMAT_RGB565A8;
+    if (d->header.cf != cf || d->data_size != n * (clear ? 3u : 2u) || d->header.stride != d->header.w * 2u) return false;
+    const uint16_t *c = (const uint16_t *)d->data;
+    for (uint32_t k = 0; k < n; k++) {
+        const uint8_t idx = g->shown[i][k];
+        if (c[k] != g->rgb[idx] || (clear && d->data[2 * n + k] != g->alpha[idx])) return false;
+    }
+    return true;
+}
+
+// A figure on a transparent paper (Yay 0.3's photo face, the buddy over the picture; 固件总策划 11-24): the picture with
+// its alpha (RGB565A8, as Pip's), and the eyes' and the mouth's blocks too, their alpha the pack's palette; over a paper
+// they stay RGB565, blended. yk_yay_buddy there still reads no pack (an extension's transparent Yay stays Pip).
+static void test_clear(void) {
+    const yk_figure_t bloom = pack("bloom");
+    tint(&bloom);
+    yk_yay_t *t = yk_yay_create(NULL, 132, 233, 380, YK_YAY_TRANSPARENT);
+    CHECK(t && yk_yay_figure(t, &bloom) && draws(t, &bloom));
+    const lv_image_dsc_t *pic = &s_cache[slot_of(t)].dsc;
+    CHECK(pic->header.cf == LV_COLOR_FORMAT_RGB565A8 && pic->data_size == (uint32_t)pic->header.w * pic->header.h * 3u);
+    uint16_t rgb[256];
+    uint8_t alpha[256];
+    yk_yay_palette(figure_of(t)->pic.palette, YK_YAY_TRANSPARENT, rgb, alpha);
+    CHECK(!memcmp(rgb, figure_of(t)->rgb, sizeof(rgb)) && !memcmp(alpha, figure_of(t)->alpha, sizeof(alpha)));
+    CHECK(alpha[0] == 0 && alpha[128] == 128 && alpha[255] == 255);  // the palette's own, not a paper's 255
+    // Blinking: both eyes' blocks as RGB565A8, the colour plane then the alpha plane.
+    yk_yay_blink(t);
+    CHECK(patch_is(t, PATCH_LEFT, LV_COLOR_FORMAT_RGB565A8) && patch_is(t, PATCH_RIGHT, LV_COLOR_FORMAT_RGB565A8));
+    // The mouth, talking: the same.
+    yk_yay_pose(t, YK_YAY_SPEAKING, 0);
+    yk_yay_mouth(t, YK_YAY_MOUTH_OPEN);
+    CHECK(patch_is(t, PATCH_MOUTH, LV_COLOR_FORMAT_RGB565A8));
+    // Over the paper (home's): the same pack's blocks stay RGB565, as they were.
+    yk_yay_t *h = home();
+    CHECK(h && yk_yay_figure(h, &bloom) && draws(h, &bloom));
+    yk_yay_blink(h);
+    CHECK(patch_is(h, PATCH_LEFT, LV_COLOR_FORMAT_RGB565) && patch_is(h, PATCH_RIGHT, LV_COLOR_FORMAT_RGB565));
+    CHECK(s_cache[slot_of(h)].dsc.header.cf == LV_COLOR_FORMAT_RGB565);
+    // Back to Pip and to the pack again on the transparent one: its picture comes back as it was.
+    CHECK(yk_yay_figure(t, NULL) && !figure_of(t));
+    CHECK(yk_yay_figure(t, &bloom) && draws(t, &bloom));
+    yk_yay_delete(t);
+    yk_yay_delete(h);
+    CHECK(s_yays == NULL);
+    free((void *)bloom.data);
+}
+
 // Pre-scaled copies (yk_yay_prescale, Yay 0.1.21's badge): made once, from the pose's largest picture, bilinear with the
 // pixel centres lined up; any Yay at that size draws the copy as it is; a drop keeps the one some Yay draws.
 static void test_prescale(void) {
@@ -434,6 +500,12 @@ int main(void) {
         CHECK(yk_yay_buddy(p, YK_BUDDY_CURRENT) && !figure_of(p) && s_loads == 0);
         yk_yay_delete(p);
     }
+    // The account's own buddy (Yay 0.3, YK_PREF_BUDDY 6): an extension draws Pip, and reads no pack for it.
+    new_run(YK_BUDDY_OWN);
+    yk_yay_t *own = home();
+    CHECK(yk_yay_buddy_resolve(YK_BUDDY_CURRENT) == YK_BUDDY_PIP);
+    CHECK(yk_yay_buddy(own, YK_BUDDY_CURRENT) && !figure_of(own) && s_loads == 0);
+    yk_yay_delete(own);
     // No pack for the user's buddy (a main firmware before 0.1.18, or not fetched yet): Pip, no error.
     new_run(YK_BUDDY_DIAL);
     yk_yay_t *d = home();
@@ -452,6 +524,7 @@ int main(void) {
     free((void *)mote.data);
     test_prescale();
     test_paper();
+    test_clear();
     printf("yk_yay host tests: %d checks, %d failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

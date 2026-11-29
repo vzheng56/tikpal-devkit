@@ -2,13 +2,14 @@
  * Audio hardware: one I2S port (I2S0) shared by
  *   - ES8311 DAC -> amplifier -> speaker      (transmit, standard I2S, stereo)
  *   - ES7210 4-channel ADC <- 4 microphones   (receive, 4-slot TDM)
- * Both directions use the same MCLK/BCLK/WS pins and the same sample rate, and
- * both I2S channels stay enabled; the codec devices open/close on top of that.
+ * Both directions use the same MCLK/BCLK/WS pins and the same sample rate. The speaker's codec device opens and
+ * closes on top of that; the microphones are set up once (audio_mic_setup) and then only listen or not.
  * The rate is chosen once, at start: 24 kHz (the default) or 16 kHz (speech).
  * Open the codec devices at audio_sample_rate().
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "audio_codec_ctrl_if.h"
@@ -50,3 +51,36 @@ esp_codec_dev_handle_t audio_mic(void);
 
 /* Control interface of the ES8311 (for register-level diagnostics). */
 const audio_codec_ctrl_if_t *audio_speaker_ctrl(void);
+
+/* ---- The microphones, set up once (2026-11-24, docs/delivery/2026-11-24-开机开麦慢-排查.md) ----
+ * Opening them with esp_codec_dev_open() wrote some 50 ES7210 registers over the shared I2C bus, and closing them
+ * powered the ADC down again: right after boot, while a TLS handshake held the CPU, that open took up to 1.5 s.
+ * Now the ES7210 is set up once and stays powered (its microphone bias too, so no pop at each open), and an open is
+ * the I2S receive channel alone: nothing is written to the ES7210. Only the gain, when it changes, and the power,
+ * when the screen has been off a while, are written, and never at an open unless they are due then.
+ * Call these from one task (yaykit_audio's capture task); audio_mic() is the codec device to read from. */
+
+#define AUDIO_MIC_GAIN_DB 30.0f /* the gain set up with: the board's telling gain (yaykit_audio yk_mic_board.h) */
+
+/* Sets the ES7210 up whole (its sample rate and format, powered, AUDIO_MIC_GAIN_DB), not listening. Once; again
+ * returns ESP_OK. ESP_ERR_INVALID_STATE before audio_init*() or without an ES7210. */
+esp_err_t audio_mic_setup(void);
+/* Listening on or off: the I2S receive channel only (its format, then on; or off). No register written. */
+esp_err_t audio_mic_listen(bool on);
+bool      audio_mic_listening(void);
+/* The ES7210's gain on all four inputs. Written only when it is not the gain already set; while powered off, kept
+ * and written at power on. */
+esp_err_t audio_mic_set_gain(float db);
+float     audio_mic_gain(void);
+/* The ES7210's power: off is its analog part, microphone bias and clocks down (esp_codec_dev's es7210 stop, 9
+ * registers; the datasheet's 10 uA), on is its start again (some 25) and the gain. Not off while listening. */
+esp_err_t audio_mic_power(bool on);
+bool      audio_mic_powered(void);
+/* The whole set-up again, from the ES7210's reset (its registers, then powered, the gain kept): the way back when
+ * listening reads nothing. Listening as before. */
+esp_err_t audio_mic_reset(void);
+/* Register writes since the start: gain writes, power ons and offs, resets (for the console and the tests). */
+typedef struct {
+    uint32_t gain_writes, power_ons, power_offs, resets;
+} audio_mic_counts_t;
+void audio_mic_counts(audio_mic_counts_t *out);

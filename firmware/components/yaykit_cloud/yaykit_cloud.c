@@ -18,6 +18,8 @@
 #include "yk_http.h"
 #include "yk_locale.h"
 #include "yk_sse.h"
+#include "yk_voice_consent.h"
+#include "yk_voice_store.h"
 
 static const char *TAG = "yk_cloud";
 /** This app's capabilities and settings from the last /me (used from the app's own task). */
@@ -32,6 +34,20 @@ static bool handle_refusal(int status, const char *code) {
     if (status == 401 && !strcmp(code, "DEVICE_NOT_ACTIVATED")) yk_account_unbound_by_server();
     return false;
 }
+
+/** 两套部署 · 语音同意, 设备从源头不发: DENIED was kept, so this call with the user's voice in it (or one that sets its
+ *  recognition going) asks first with a fresh token, at most every 10 s (yk_voice_consent_held: the token's answer says
+ *  voiceConsent). Still DENIED: refused here as the platform would refuse it (403 OPERATION_NOT_ALLOWED, consent
+ *  "voice": the caller's *_consent() says VOICE), not one byte of the voice sent. False otherwise: the call goes as ever. */
+static bool voice_held(const char *what, const char **code, yk_cloud_consent_t *consent) {
+    if (!yk_voice_consent_denied() || !yk_voice_consent_held()) return false;
+    printf("YK_CLOUD held %s consent=voice\n", what);
+    *code = "OPERATION_NOT_ALLOWED";
+    *consent = YK_CLOUD_CONSENT_VOICE;
+    return true;
+}
+
+static bool audio_type(const char *type) { return type && !strncasecmp(type, "audio/", 6); }
 
 /** A /me answer: into *out, the capabilities and settings, and, with `keep_owner`, the owner. */
 static void take_me(const char *body, yk_cloud_me_t *out, bool keep_owner) {
@@ -190,6 +206,9 @@ esp_err_t yk_cloud_hanzi_warm(yk_cloud_me_t *out, const char **code) {
     yk_cloud_hanzi_cool();
     memset(out, 0, sizeof(*out));
     char token[512];
+    // 语音同意: DENIED kept, a fresh token now, at the press, before this connection is made (its answer says whether the
+    // account agreed since): the lookup at the release then knows, without a second TLS session beside this one.
+    if (yk_voice_consent_recheck_due()) yk_voice_consent_held();
     if (yk_account_token(token, sizeof(token), code) != ESP_OK) return ESP_FAIL;
     if (yk_http_prepare(code) != ESP_OK) return ESP_FAIL;
     const int64_t start = now_ms();
@@ -252,6 +271,8 @@ static esp_err_t hanzi_post(const char *type, const uint8_t *body, size_t len, y
     const uint8_t *wav = body;
     stream_t stream = {.on_event = on_event, .ctx = ctx};
     s_hanzi_consent = YK_CLOUD_CONSENT_NONE;  // only this lookup's own refusal says it
+    if (audio_type(type) && yk_voice_consent_recheck_due()) yk_cloud_hanzi_cool();  // its token: no TLS beside
+    if (audio_type(type) && voice_held(path, code, &s_hanzi_consent)) return ESP_FAIL;  // a typed one goes as ever
     for (int attempt = 0; attempt < 2; attempt++) {
         char token[512];
         if (yk_account_token(token, sizeof(token), code) != ESP_OK || yk_http_prepare(code) != ESP_OK) {
@@ -367,14 +388,28 @@ static esp_err_t call_json(esp_http_client_method_t method, const char *path, co
                 timeout_ms, res, code);
 }
 
+// 两套部署 · 语音单独同意: the last yk_cloud_asr()'s, yk_cloud_file_register()'s, yk_cloud_file_complete()'s and
+// yk_cloud_file_transcribe()'s refusal held for want of (yk_cloud_asr_consent, yk_cloud_file_register_consent,
+// yk_cloud_file_complete_consent, yk_cloud_file_transcribe_consent), NONE none. Each call sets its own, nothing else does.
+static yk_cloud_consent_t s_asr_consent, s_register_consent, s_complete_consent, s_transcribe_consent;
+
+/** What call()'s answer said it was held for want of: only an HTTP 403's body (consent.ts VOICE_CONSENT_GATES.device and
+ *  .upload, read by yk_api_error_consent), NONE for a success, no answer, any other status. Never the code: that is as
+ *  ever. */
+static yk_cloud_consent_t refused_for(esp_err_t err, const yk_http_response_t *res) {
+    return err != ESP_OK && res->status == 403 ? yk_api_error_consent(res->body) : YK_CLOUD_CONSENT_NONE;
+}
+
 esp_err_t yk_cloud_asr(const uint8_t *audio, size_t len, yk_cloud_format_t format, const char *language,
                        yk_cloud_asr_t *out, const char **code) {
     char path[64], lang[16];
     snprintf(path, sizeof(path), "/device/v1/asr%s%s", language ? "?language=" : "",
              language && yk_api_escape(language, lang, sizeof(lang)) ? lang : "");
+    if (voice_held("asr", code, &s_asr_consent)) return ESP_FAIL;
     yk_http_response_t res;
     esp_err_t err = call(HTTP_METHOD_POST, path, format == YK_CLOUD_OGG_OPUS ? "audio/ogg" : "audio/wav", audio, len,
                          30000, &res, code);
+    s_asr_consent = refused_for(err, &res);  // why, beside the code: never instead
     if (err == ESP_OK && !yk_api_asr(res.body, out)) {
         *code = "SERVER";
         err = ESP_FAIL;
@@ -382,6 +417,8 @@ esp_err_t yk_cloud_asr(const uint8_t *audio, size_t len, yk_cloud_format_t forma
     yk_http_free(&res);
     return err;
 }
+
+yk_cloud_consent_t yk_cloud_asr_consent(void) { return s_asr_consent; }
 
 /** A streaming POST with the app's token, tried again once when the token expired. */
 static esp_err_t stream_call(const char *path, const char *content_type, const uint8_t *body, size_t len, stream_t *s,
@@ -403,6 +440,7 @@ esp_err_t yk_cloud_scene(const char *path, const char *content_type, const uint8
     char full[96];
     snprintf(full, sizeof(full), "/device/v1/%s", path);
     stream_t s = {.on_event = on_event, .ctx = ctx};
+    if (audio_type(content_type) && voice_held(full, code, &s.consent)) return ESP_FAIL;  // any scene, a voice in it
     return stream_call(full, content_type, body, len, &s, code);
 }
 
@@ -483,12 +521,20 @@ static esp_err_t file_answer(esp_err_t err, yk_http_response_t *res, yk_cloud_fi
 }
 
 esp_err_t yk_cloud_file_register(const yk_cloud_file_info_t *info, yk_cloud_file_t *out, const char **code) {
+    s_register_consent = YK_CLOUD_CONSENT_NONE;
+    if (((info->kind && !strcmp(info->kind, "recording")) || audio_type(info->content_type)) &&
+        voice_held("files", code, &s_register_consent)) {
+        if (out) memset(out, 0, sizeof(*out));
+        return ESP_FAIL;
+    }
     char *body = yk_api_file_body(info);
     yk_http_response_t res;
     esp_err_t err = call_json(HTTP_METHOD_POST, "/device/v1/files", body, 15000, &res, code);
+    s_register_consent = refused_for(err, &res);  // why, beside the code: never instead
     cJSON_free(body);
     return file_answer(err, &res, out, code);
 }
+yk_cloud_consent_t yk_cloud_file_register_consent(void) { return s_register_consent; }
 
 esp_err_t yk_cloud_file_upload(const yk_cloud_part_t *part, yk_cloud_read_fn read, void *ctx, const char **code) {
     // Only ever HTTPS: the URL comes from our platform, and the device sends the recording nowhere else.
@@ -546,10 +592,26 @@ static esp_err_t file_call(esp_http_client_method_t method, const char *id, cons
     }
     return file_answer(err, &res, out, code);
 }
+/** file_call's POST, with what its refusal was held for want of into *consent before the answer goes (refused_for). Its
+ *  own, so that file_call stays as it was: the other file calls, Yay's yk_cloud_file_delete among them, built as before. */
+static esp_err_t file_post(const char *id, const char *action, const char *json, int timeout_ms, yk_cloud_file_t *out,
+                           yk_cloud_consent_t *consent, const char **code) {
+    char path[160];
+    snprintf(path, sizeof(path), "/device/v1/files/%s%s", id, action);
+    yk_http_response_t res;
+    const esp_err_t err = call_json(HTTP_METHOD_POST, path, json, timeout_ms, &res, code);
+    *consent = refused_for(err, &res);  // why, beside the code: never instead
+    if (!out) {
+        yk_http_free(&res);
+        return err;
+    }
+    return file_answer(err, &res, out, code);
+}
 esp_err_t yk_cloud_file_complete(const char *id, yk_cloud_file_t *out, const char **code) {
     // The platform reads the whole file back to check it: hundreds of megabytes for a long recording.
-    return file_call(HTTP_METHOD_POST, id, "/complete", "{}", 130000, out, code);
+    return file_post(id, "/complete", "{}", 130000, out, &s_complete_consent, code);
 }
+yk_cloud_consent_t yk_cloud_file_complete_consent(void) { return s_complete_consent; }
 esp_err_t yk_cloud_file_status(const char *id, yk_cloud_file_t *out, const char **code) {
     return file_call(HTTP_METHOD_GET, id, "", NULL, 15000, out, code);
 }
@@ -557,8 +619,13 @@ esp_err_t yk_cloud_file_transcribe(const char *id, const char *language, yk_clou
     char body[48];
     if (language) snprintf(body, sizeof(body), "{\"language\":\"%.8s\"}", language);
     else snprintf(body, sizeof(body), "{}");
-    return file_call(HTTP_METHOD_POST, id, "/transcribe", body, 15000, out, code);
+    if (voice_held("transcribe", code, &s_transcribe_consent)) {  // no voice in it, but it sets recognition going
+        if (out) memset(out, 0, sizeof(*out));
+        return ESP_FAIL;
+    }
+    return file_post(id, "/transcribe", body, 15000, out, &s_transcribe_consent, code);
 }
+yk_cloud_consent_t yk_cloud_file_transcribe_consent(void) { return s_transcribe_consent; }
 esp_err_t yk_cloud_file_delete(const char *id, const char **code) {
     return file_call(HTTP_METHOD_DELETE, id, "", NULL, 15000, NULL, code);
 }

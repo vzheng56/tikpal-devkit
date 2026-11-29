@@ -51,7 +51,7 @@ SECRETS = [
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), "API 密钥"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS 密钥"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\."), "令牌（JWT）"),
-    (re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])"), "圆屏的 USB 序列号"),
+    (re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f:])"), "Tikpal Voice 的 USB 序列号"),
 ]
 
 # The system pull-down (审核规则 F-05): the source of an app, read as text. A build's half is `require` in the kit's
@@ -115,6 +115,10 @@ DEVICE_HARDWARE = ["microphone", "speaker", "motion", "tf_card", "bluetooth", "b
 UNPAIRED_HOST_STACK = 5120
 # The interface level it came with (yaykit_app.h YK_API_LEVEL 6, 开发包 1.11, Yay 0.1.20).
 UNPAIRED_API_LEVEL = 6
+# The level built with yaykit_cloud's region switch on (yaykit_app.h YK_API_LEVEL 7, 开发包 1.13, 两套部署): from it
+# CONFIG_YK_REGIONS defaults on, and the mainland's store lists an app by its apiLevel (Tikpal's firmware-package.ts
+# regionLevelProblem checks the same when the release is packed).
+REGIONS_API_LEVEL = 7
 PRIVACY_DATA = ["voice", "text", "photos", "location", "usage", "files"]
 # The shared folders an app may read (device-api.ts folderKinds, Yay 0.1.19), each with what for in 60 characters.
 FOLDER_KINDS = ["music", "stories", "pictures", "documents"]
@@ -415,7 +419,7 @@ def check_records(spec):
     # (records.kinds), compared as the contract does: as many, and each allowed one among them.
     if len(allowed) != len(kinds) or any(k not in kinds for k in allowed):
         bad("app.json 的 capabilities.records.kinds（" + ("、".join(allowed) or "没写") + "）和 records.kinds（"
-            + ("、".join(kinds) or "没写") + "）要是同样几种：圆屏只能写前者开了的，「动态」只收后者有 schema 的")
+            + ("、".join(kinds) or "没写") + "）要是同样几种：Tikpal Voice 只能写前者开了的，「动态」只收后者有 schema 的")
 
 
 def record_hints(spec, app):
@@ -494,7 +498,7 @@ def check_voice_code(spec):
     if "number" in code and not is_int(number, 1, 65535):
         bad(f"app.json 的 voiceCode.number 要是建应用时给的应用编号，1–65535 的整数：{VOICE_CODE_DOC}")
     elif is_int(number, *TEST_NUMBERS):
-        notes.append(f"提示：voiceCode.number 是本机测试号（{TEST_NUMBERS[0]}–{TEST_NUMBERS[1]}），只能在自己的圆屏上试；"
+        notes.append(f"提示：voiceCode.number 是本机测试号（{TEST_NUMBERS[0]}–{TEST_NUMBERS[1]}），只能在自己的 Tikpal Voice 上试；"
                      "提交前换成建应用时给的编号，审核不收测试号")
     if "ask" in code:
         ask = code["ask"]
@@ -1235,6 +1239,19 @@ def main():
                 "从 sdkconfig.defaults 里删掉它，自己的目录用 yaykit_tf.h 的函数（审核规则 F-08）")
         if "CONFIG_APP_REPRODUCIBLE_BUILD=y" not in config:
             bad("没开 CONFIG_APP_REPRODUCIBLE_BUILD：别从 sdkconfig.defaults 里删它")
+        # The region switch (yaykit_cloud's CONFIG_YK_REGIONS, 开发包 1.13): apiLevel 7 is built with it on, and the other
+        # way round. A build without yaykit_cloud has no such setting: any level.
+        regions = re.search(r"^(?:CONFIG_YK_REGIONS=(\w+)|# CONFIG_YK_REGIONS is not set)$", config, re.M)
+        if regions:
+            level = spec.get("apiLevel")
+            level = level if isinstance(level, int) and not isinstance(level, bool) else 0
+            if regions.group(1) == "y" and level < REGIONS_API_LEVEL:
+                bad(f"提交用的那份开着 CONFIG_YK_REGIONS（按设备的地区连云），app.json 的 apiLevel 却是 {level}：开着它编的，"
+                    f"apiLevel 要至少 {REGIONS_API_LEVEL}（开发包 1.13 起）。用更老的开发包就别在 sdkconfig.defaults 里开它")
+            elif regions.group(1) != "y" and level >= REGIONS_API_LEVEL:
+                bad(f"app.json 的 apiLevel 是 {level}，提交用的那份却关着 CONFIG_YK_REGIONS（按设备的地区连云）：接口级别 "
+                    f"{REGIONS_API_LEVEL} 起开发包替你开着，别在 sdkconfig.defaults 里关。没关过的，是换开发包以前编的 "
+                    "build-release/sdkconfig 还留着：删掉它，重新 ./kit build --release")
         # The unpaired Bluetooth (开发包 1.11, yk_link_keep.h YK_LINK_HOST_STACK_MIN): the component refuses to start on a
         # smaller NimBLE host stack (its own handshake and crypto take ~3.4 KB of it), so the app would never connect.
         perm = spec.get("permissions") if isinstance(spec.get("permissions"), dict) else {}
@@ -1309,7 +1326,7 @@ def main():
                     bad(f"{path}:{n} 像是{what}：不要放进仓库")
             for m in re.finditer(r"\byk_[0-9a-f]{12}\b", line):
                 if m.group(0) not in FAKE_DEVICES:
-                    bad(f"{path}:{n} 有圆屏的设备编号 {m.group(0)}：抹掉（换成 yk_0a1b2c3d4e5f 这样的假号）")
+                    bad(f"{path}:{n} 有 Tikpal Voice 的设备编号 {m.group(0)}：抹掉（换成 yk_0a1b2c3d4e5f 这样的假号）")
 
     for n in notes:
         print("· " + n)

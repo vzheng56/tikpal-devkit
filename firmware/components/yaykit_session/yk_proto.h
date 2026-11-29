@@ -44,9 +44,35 @@ bool yk_proto_saver_image_ok(const char *id);
 typedef struct {
     const char *id;
     const char *sha256;
+    const char *own_id;  // Yay 0.3, buddy.own: which buddy made from a photo, with id "own"; NULL none
+    const char *name;    // Yay 0.3, buddy.name: the name it shows, as buddy.set gave it; NULL its own
 } yk_proto_buddy_t;
 
-#define YK_PROTO_BUDDY_PACK_MAX 643072  // a buddy's pack's bytes at most (BUDDY_PACK_MAX_BYTES)
+#define YK_PROTO_BUDDY_PACK_MAX 651264      // a pack's bytes at most: a slot's (OWN_BUDDY_PACK_MAX_BYTES; Yay 0.3)
+#define YK_PROTO_BUDDY_FOUR_PACK_MAX 643072  // ... the four's (BUDDY_PACK_MAX_BYTES): `own` alone takes more
+#define YK_PROTO_BUDDY_URL_MAX 1024          // a pack's address (BUDDY_URL_MAX), kept at its length
+#define YK_PROTO_OWN_ID_MAX 32               // buddy.set's ownId (BUDDY_OWN_ID_BYTES): ^[0-9a-z]{12,32}$
+#define YK_PROTO_BUDDY_NAME_MAX 24           // buddy.set's name in UTF-8 bytes (BUDDY_SET_NAME_BYTES)
+/** ^[0-9a-z]{12,32}$ (own-buddy.ts ownBuddyId) */
+bool yk_proto_own_id_ok(const char *id);
+/** buddy.set's name: UTF-8, whole characters, 1..YK_PROTO_BUDDY_NAME_MAX bytes, no control characters. */
+bool yk_proto_buddy_name_ok(const char *name);
+
+/** The face Yay uses now (Yay 0.3 with the face cap, the contract's face.ts; device.ts prefs.face): its style and the
+ *  `rev` face.set gave it. The server sends face.set again after a hello whose prefs.face.rev is not the saved one. */
+typedef struct {
+    const char *style;  // ^[a-z]{2,20}$: "buddy", "photo", "simple"
+    const char *rev;    // ^[0-9a-f]{8,40}$
+} yk_proto_face_t;
+#define YK_PROTO_FACE_CLOCK_MAX 65536  // the big time's digits pack's bytes at most (FACE_CLOCK_PACK_MAX_BYTES)
+#define YK_PROTO_FACE_URL_MAX 1024     // face.set's addresses, the photo's and the digits' (device.ts: BUDDY_URL_MAX)
+/** face.set's show, as bits (face.ts FACE_SHOWS). */
+#define YK_PROTO_FACE_SHOW_WEATHER 1u
+#define YK_PROTO_FACE_SHOW_NEXT 2u
+#define YK_PROTO_FACE_SHOW_DATE 4u
+#define YK_PROTO_FACE_SHOW_BUDDY 8u
+/** ^[0-9a-f]{8,40}$: a face's rev. */
+bool yk_proto_face_rev_ok(const char *rev);
 /** ^[a-z][a-z0-9-]{1,30}$ */
 bool yk_proto_buddy_id_ok(const char *id);
 
@@ -93,6 +119,8 @@ typedef struct {
     // too; NULL left out, as every firmware with CONFIG_YK_REGIONS off. The platform closes a session of another
     // region with 1008 "other region".
     const char *region;
+    // Yay 0.3 with the face cap: with has_prefs, prefs.face (the face it uses, by face.set's rev); NULL none.
+    const yk_proto_face_t *face;
 } yk_proto_hello_t;
 
 /** ^[a-z][a-z0-9-]{1,15}$: a region's name as hello carries it (device.ts helloMessage.region). */
@@ -145,6 +173,12 @@ bool yk_proto_time_ms(const char *iso, int64_t *unix_ms);
 #define YK_PROTO_CAP_TODAY "today"
 #define YK_PROTO_CAP_RECORD "record"
 #define YK_PROTO_CAP_PROACTIVE "proactive"
+// Yay 0.3 (表盘和我的伙伴-开发 3.7): buddy.set's `own` with `ownId` and `trySeconds`, packs up to YK_PROTO_BUDDY_PACK_MAX
+// and addresses up to YK_PROTO_BUDDY_URL_MAX; and buddy.set's `name`. `face` is the face's to list.
+#define YK_PROTO_CAP_BUDDY_OWN "buddy.own"
+#define YK_PROTO_CAP_BUDDY_NAME "buddy.name"
+/** Yay 0.3's: `face` (face.set, prefs.face; face.ts). Without it the server sends screensaver.set as before. */
+#define YK_PROTO_CAP_FACE "face"
 
 /** listen.start's record.room (Yay with the record cap): recordings that still fit on the device now, 0 full (the
  *  platform then answers 「存满了，有网腾出来再录」 rather than send record.start), -1 a card in. The builder takes
@@ -164,6 +198,45 @@ char *yk_proto_proactive_say(const char *id);
 #define YK_PROTO_PROACTIVE_RECORDING_HOURS 2
 #define YK_PROTO_PROACTIVE_MISSED_MAX 3
 #define YK_PROTO_PROACTIVE_KEEP_MINUTES 10
+// ---------------------------------------------------------------- Yay 0.3 圆屏收音 (转写做精 ⑥; device.ts frontEnd, turnStats)
+// Yay lists `front_end` in its hello (extensions never do): hello.ok's `fe` and fe.set say how its talk turns are
+// recorded, from the next press on, and every listen.stop of it carries `stats`. Its long recordings (录音页, 帮我录)
+// are not touched; the service chooses, the round screen does as it is told (docs/delivery/2026-11-20-转写做精-开发方案.md
+// §7, 2026-11-24-Yay-0.3-圆屏收音.md).
+#define YK_PROTO_CAP_FRONT_END "front_end"
+/** How a talk turn's audio is made (device.ts frontEnd): noise suppression, the automatic gain (off: the fixed gain with
+ *  a slow limiter, yaykit_audio's fixed_gain), the Opus bitrate in kbps: 16, 24 or 32 (FE_KBPS). */
+typedef struct {
+    bool ns, agc;
+    uint8_t kbps;
+} yk_proto_fe_t;
+/** FE_DEFAULT: what the round screen records with when the service said nothing, as every Yay before 0.3. */
+extern const yk_proto_fe_t YK_PROTO_FE_DEFAULT;
+/** kbps one of FE_KBPS. */
+bool yk_proto_fe_ok(const yk_proto_fe_t *fe);
+bool yk_proto_fe_same(const yk_proto_fe_t *a, const yk_proto_fe_t *b);
+/** A talk turn as the round screen made it (device.ts turnStats), in ms from the key going down. */
+typedef struct {
+    int32_t cue_from_ms, cue_ms;  // where the start cue's silence began and how long: -1 and 0 without a cue
+    int32_t voice_ms;             // the first speech the voice activity heard with the speaker quiet; -1 none
+    int32_t preroll_ms;           // as listen.start's preroll
+    int32_t packets, lost;        // the Opus packets it made; of them those that did not go up
+    int32_t stop_to_sent_ms;      // release to this listen.stop going out; a turn held, the wait included
+    yk_proto_fe_t fe;             // what it was recorded with, its preroll included
+} yk_proto_stats_t;
+// turnStats' bounds
+#define YK_PROTO_STATS_AT_MAX 600000         // cueFromMs, voiceMs
+#define YK_PROTO_STATS_CUE_MAX 10000         // cueMs
+#define YK_PROTO_STATS_PACKETS_MAX 2000      // packets, lost
+#define YK_PROTO_STATS_SENT_MAX 86400000     // stopToSentMs: a day
+/** Into turnStats' bounds: a count past one is held at it (a note sent again a day later says a day), below at -1 or 0,
+ *  lost never more than packets, fe that is not one FE_DEFAULT. */
+void yk_proto_stats_clamp(yk_proto_stats_t *s);
+/** listen.stop {turn, stats} (Yay with the front_end cap). NULL when the turn or one of the stats is out of the
+ *  contract's bounds (yk_proto_stats_clamp first): the caller sends yk_proto_turn_message's then. In PSRAM on the device,
+ *  freed with free(): nothing of it in internal RAM. */
+char *yk_proto_listen_stop_stats(const char *turn, const yk_proto_stats_t *stats);
+
 /** offline.digest.say {id} (0.1.20 开发文档 2.3): the screen on, nothing said or heard; `id` offline.digest's (a UUID). */
 char *yk_proto_offline_digest_say(const char *id);
 /** listen.stop, listen.cancel or playback.stop. */
@@ -178,6 +251,8 @@ char *yk_proto_action_done_value(const char *id, bool ok, const char *error, int
 char *yk_proto_action_done_saver(const char *id, bool ok, const char *error, int value, const yk_proto_saver_t *saver);
 /** action.done with who Yay shows after it, done or not (`buddy` NULL: none): buddy.set's. */
 char *yk_proto_action_done_buddy(const char *id, bool ok, const char *error, const yk_proto_buddy_t *buddy);
+/** action.done with the face Yay uses after it, done or not (`face` NULL: none): face.set's (Yay 0.3). */
+char *yk_proto_action_done_face(const char *id, bool ok, const char *error, const yk_proto_face_t *face);
 /** prefs: the settings changed on the device itself. */
 char *yk_proto_prefs(int volume, int brightness, int screen_off_s);
 /** The same with Yay's screensaver (`saver` NULL: as yk_proto_prefs). */
@@ -185,6 +260,9 @@ char *yk_proto_prefs_saver(int volume, int brightness, int screen_off_s, const y
 /** The same with Yay's buddy too (`buddy` NULL: as yk_proto_prefs_saver). */
 char *yk_proto_prefs_all(int volume, int brightness, int screen_off_s, const yk_proto_saver_t *saver,
                          const yk_proto_buddy_t *buddy);
+/** The same with Yay's face too (Yay 0.3; `face` NULL: as yk_proto_prefs_all). */
+char *yk_proto_prefs_face(int volume, int brightness, int screen_off_s, const yk_proto_saver_t *saver,
+                          const yk_proto_buddy_t *buddy, const yk_proto_face_t *face);
 /** One report of onboarding.step: `item` 0 for the whole step; `result` "done", "skipped" or "failed". */
 typedef struct {
     int step, item;
@@ -240,6 +318,8 @@ typedef enum {
     YK_SRV_APP_RECORDS_OK,
     YK_SRV_OFFLINE_DIGEST,  // Yay with the offline cap (0.1.20): digest_id, digest_*, its line in `text`
     YK_SRV_TODAY,           // Yay with the today cap (0.2): `today` (owned)
+    YK_SRV_CONSENT_VOICE,   // 两套部署 · 语音同意: consent.voice {allowed}, in voice_consent (1, 0). Never answered.
+    YK_SRV_FE_SET,          // Yay with the front_end cap (0.3): fe.set {fe}, in fe, from the next press on. Not answered.
 } yk_srv_type_t;
 
 // `today` (Yay 0.2 with the today cap; today.ts todayMessage, TODAY): the home's weather and the day's next things.
@@ -310,6 +390,8 @@ typedef enum {
     // record.start (Yay with the record cap, 0.2 「帮我录」): once the buddy's line is said (SPEAK_DONE), up to the record
     // page and a long recording. No fields.
     YK_ACT_RECORD_START,
+    // face.set (Yay 0.3 with the face cap, face.ts): the whole face each time (face_*, the picture in url, sha256, size)
+    YK_ACT_FACE_SET,
 } yk_act_kind_t;
 
 /** What an `error` held the turn for want of, when the platform says (device.ts error.consent; 两套部署 · 语音单独同意,
@@ -386,11 +468,14 @@ typedef struct {
     char name[48];
     char version[32];
     uint32_t size;                     // app.install; screensaver.set's image, screensaver.preview: 1..98304;
-                                       // buddy.set's pack: 1..643072
+                                       // buddy.set's pack: 1..643072, `own`'s 1..651264
     char sha256[65];                   // the same three
     char *url;                         // app.install, screensaver.set's image, screensaver.preview, buddy.set's pack
                                        // (owned)
-    char buddy[8];                     // buddy.set: "pip", "mote", "dial", "bloom"
+    char buddy[8];                     // buddy.set: "pip", "mote", "dial", "bloom", "own" (Yay 0.3)
+    char own_id[YK_PROTO_OWN_ID_MAX + 1];       // buddy.set with `own`: which one; "" otherwise
+    char buddy_name[YK_PROTO_BUDDY_NAME_MAX + 1];  // buddy.set's `name`; "" its own
+    int try_seconds;                   // buddy.set's `trySeconds` (3..30, with `own`); 0 not a try
     char *signature;                   // app.install (owned)
     char replace[32];
     // volume.set, brightness.set: exactly one of level (0..10; -1 when not given), step (-3..3, 0 when not given)
@@ -424,6 +509,20 @@ typedef struct {
                                        // (quiet hours, not the round screen used last, the platform's points gone)
     // today (Yay with the today cap, 0.2): in PSRAM, owned; NULL for any other message
     yk_proto_today_t *today;
+    // face.set (Yay 0.3 with the face cap, face.ts): the whole face, its style's fields only. Its picture (photo) in url,
+    // sha256 and size, as screensaver.set's image (YK_PROTO_SAVER_IMAGE_MAX); the big time's digits (photo, simple) in
+    // face_clock_*.
+    char face_rev[41];
+    char face_style[8];                // "buddy", "photo", "simple"
+    char face_color[8];                // the plain background (buddy, simple): "dark", "night", "cream"; "" with a picture
+    char face_font[8];                 // the digits' (photo, simple): "round", "thin"; "" none
+    char face_text[8];                 // the words' colour: "white", "cream" (the server picked for "auto")
+    uint8_t face_show;                 // YK_PROTO_FACE_SHOW_*
+    int face_dim_s, face_off_s;        // 30, 60, 300; 300, 600, 1800
+    int face_try_s;                    // 在 Tikpal Voice 上看看: 3..30, kept in memory only; 0 not that
+    char *face_clock_url;              // owned; NULL none
+    char face_clock_sha256[65];
+    uint32_t face_clock_size;          // 1..YK_PROTO_FACE_CLOCK_MAX
     // error
     char code[32];
     int retry_after;                   // seconds, 0 when none
@@ -431,6 +530,14 @@ typedef struct {
     // voice (consent exactly "voice"); YK_PROTO_CONSENT_NONE otherwise, and in every other message. Read only, V1: the
     // turn still ends as before (Yay 「有点忙」, extensions 「等一下再试」); the screens of its own are V2 and V3.
     uint8_t consent;                   // yk_proto_consent_t
+    // 两套部署 · 语音同意, 设备从源头不发: hello.ok voiceConsent (-1 left out, or not a boolean: never the hello.ok with
+    // it; 0 false; 1 true) and consent.voice's `allowed` (0, 1). Kept by yaykit_session itself (yk_voice_consent.h)
+    // before on_message hears it. -1 in every other message.
+    int8_t voice_consent;
+    // Yay 0.3 圆屏收音 (the front_end cap): hello.ok's `fe`, fe_given false when it is left out or is not one (as left out:
+    // FE_DEFAULT, never the hello.ok with it); fe.set's, always given. Nothing in every other message.
+    bool fe_given;
+    yk_proto_fe_t fe;
 } yk_srv_msg_t;
 
 /** Reads one text frame. Returns its type, YK_SRV_INVALID when it is not a valid server message (out is then
@@ -441,6 +548,12 @@ typedef struct {
 yk_srv_type_t yk_proto_parse(const char *json, size_t len, yk_srv_msg_t *out);
 void yk_proto_free(yk_srv_msg_t *m);
 const char *yk_proto_type_name(yk_srv_type_t type);
+
+/** 两套部署 · 语音同意 (device-api.ts voiceConsentThen): what the device keeps after message `m` (yk_proto_parse's). True
+ *  with *said 1 (allowed), 0 (refused) or -1 (untold: a hello.ok without a boolean voiceConsent clears it); false when it
+ *  keeps what it had (every other message; a consent.voice without a boolean `allowed` is not one at all). The token's
+ *  answer is yaykit_cloud's (yk_voice_store.h: left out, unchanged). */
+bool yk_proto_voice_then(const yk_srv_msg_t *m, int8_t *said);
 
 /** practice.turn may come in two parts for one turn: the verdict, the correction and new words before the reply,
  *  then the same verdict and the hint before reply.end. Merges `more` into `into` when both are the same turn's:

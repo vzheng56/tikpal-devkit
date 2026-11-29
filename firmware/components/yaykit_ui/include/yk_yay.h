@@ -113,8 +113,9 @@ void yk_yay_prescale_drop(void);
 /** A buddy's pack (yk_figure.h) instead of the built-in Pip, on this Yay only, from now on and at once, without a fade.
  *  It draws the same poses at the same sizes from the pack; blinking and the mouth paste the pack's small blocks at
  *  (x, y) and take its times and its breath. yk_yay_look_at does nothing on it. `figure` is copied, the pack's bytes are
- *  not: keep them until another figure took its place. NULL: Pip again. On an opaque paper only: false on
- *  YK_YAY_TRANSPARENT, and false with Pip back when the memory for a picture is not there. Several Yays may hang the
+ *  not: keep them until another figure took its place. NULL: Pip again. On YK_YAY_TRANSPARENT too (Yay 0.3's photo
+ *  face): the picture and its blocks RGB565A8 then, their alpha the pack's palette, 3 bytes a pixel of PSRAM instead of
+ *  2. False with Pip back when the memory for a picture is not there. Several Yays may hang the
  *  same pack (Yay 0.1.18: the home screen's and the app ring's middle): what was drawn from it goes when the last of
  *  them takes another or is deleted, so its bytes may go once every Yay that hung it has. */
 struct yk_figure;
@@ -128,8 +129,9 @@ bool yk_yay_figure(yk_yay_t *yay, const struct yk_figure *figure);
  *  The pack is read from the buddy slots the main firmware keeps (the current buddy and the one before), once a run
  *  for each buddy and kept (about 630 KB of PSRAM each; nothing for Pip and none for an app that draws no buddy). The
  *  first read takes about a tenth of a second. Drawn as Pip, who is always in the image, when that buddy's pack is not
- *  in a slot (the main firmware has not fetched it, a main firmware before 0.1.18), on YK_YAY_TRANSPARENT (a pack draws
- *  on an opaque paper only), or with no memory for it. True: drawn as asked (Pip asked counts); false: Pip instead. */
+ *  in a slot (the main firmware has not fetched it, a main firmware before 0.1.18), on YK_YAY_TRANSPARENT (its pack is
+ *  not read there: an extension's transparent Yay stays Pip, as it always was), or with no memory for it. True: drawn
+ *  as asked (Pip asked counts); false: Pip instead. */
 bool yk_yay_buddy(yk_yay_t *yay, int buddy);
 
 /** Pip's own pictures from Pip's pack, for a firmware built without them (CONFIG_YK_UI_PIP_BUILTIN off, Yay from 0.1.18:

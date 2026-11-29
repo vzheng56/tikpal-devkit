@@ -31,6 +31,8 @@
 #include "yk_round.h"
 #include "yk_words.h"
 
+_Static_assert(YK_POWER_EMPTY >= BOARD_BATTERY_FLOOR_PCT, "an app's sleep under 3.55 V (board.h, 项目总策划 11-26)");
+
 static const char *TAG = "yk_power";
 
 // Weak, so firmware without it still links: Homework Buddy has no yaykit_speak (its chime drives the amplifier, whose

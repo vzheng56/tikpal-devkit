@@ -312,8 +312,13 @@ esp_err_t esp_wifi_start(void) {
     post(5000, EV_WIFI, WIFI_EVENT_STA_START, 0, -1, false);
     return ESP_OK;
 }
+static wifi_ps_type_t ps_now = WIFI_PS_MIN_MODEM;  // what the radio was last told (yk_wifi_set_awake)
+static int ps_sets;                                // how many times
+static bool ps_fail;                               // the radio refuses it (not started yet, say)
 esp_err_t esp_wifi_set_ps(wifi_ps_type_t type) {
-    (void)type;
+    if (ps_fail) return ESP_FAIL;
+    ps_now = type;
+    ps_sets++;
     return ESP_OK;
 }
 
@@ -501,6 +506,7 @@ static void power_on(void) {
     connects = scans = flash_writes = nets_writes = failed_seen = 0;
     storage = WIFI_STORAGE_FLASH;
     memset(&ram_cfg, 0, sizeof(ram_cfg));
+    ps_none = false, ps_failed = -1, ps_fail = false, ps_now = WIFI_PS_NONE, ps_sets = 0;  // anything but the start's
     CHECK(yk_wifi_start() == ESP_OK);
 }
 
@@ -971,6 +977,53 @@ static void test_built_before(void) {
     CHECK(stored_is("Office", "Home", NULL));
 }
 
+static void test_awake(void) {
+    // Modem sleep as started; off for a conversation and on again after it, each told the radio once; across a
+    // rejoin as it was (esp_wifi keeps it); before the start nothing at all.
+    factory();
+    add_ap("Home", "homepass", 6);
+    flash_set("Home", "homepass");
+    power_on();
+    CHECK(ps_now == WIFI_PS_MIN_MODEM && ps_sets == 1);
+    CHECK(run_until(YK_WIFI_CONNECTED, 10000) >= 0);
+    yk_wifi_set_awake(false);  // over already: nothing to tell
+    CHECK(ps_sets == 1);
+    yk_wifi_set_awake(true);  // pressed: listening, thinking, replying
+    CHECK(ps_now == WIFI_PS_NONE && ps_sets == 2);
+    yk_wifi_set_awake(true);
+    CHECK(ps_sets == 2);
+    CHECK(yk_wifi_reconnect("the gateway does not answer") == ESP_OK);
+    CHECK(run_until(YK_WIFI_CONNECTED, 15000) >= 0);
+    CHECK(ps_now == WIFI_PS_NONE && ps_sets == 2);
+    yk_wifi_set_awake(false);  // back to idle
+    CHECK(ps_now == WIFI_PS_MIN_MODEM && ps_sets == 3);
+    yk_wifi_set_awake(false);
+    CHECK(ps_sets == 3);
+    CHECK(strstr(out_buf, "YK_WIFI ps=none\n") && strstr(out_buf, "YK_WIFI ps=min_modem\n"));
+    // Asked every tick while the radio will not take it (between the start's state and esp_wifi_start, say): logged
+    // once, asked again each time, and told as soon as it takes (固件总策划 on #3193: never left in modem sleep).
+    const size_t from = strlen(out_buf);
+    ps_fail = true;
+    for (int i = 0; i < 5; i++) yk_wifi_set_awake(true);
+    CHECK(!ps_none && ps_now == WIFI_PS_MIN_MODEM);
+    int failed = 0;
+    for (const char *at = out_buf + from; (at = strstr(at, "YK_WIFI ps=none failed")); at++) failed++;
+    CHECK(failed == 1);
+    ps_fail = false;
+    yk_wifi_set_awake(true);
+    CHECK(ps_none && ps_now == WIFI_PS_NONE && ps_sets == 4);
+    yk_wifi_set_awake(false);
+    CHECK(!ps_none && ps_now == WIFI_PS_MIN_MODEM && ps_sets == 5);
+    // Not started: nothing, and nothing remembered (the loop asks again every tick; once started, it is told).
+    state = YK_WIFI_OFF, ps_none = false, ps_sets = 0;
+    yk_wifi_set_awake(true);
+    CHECK(ps_sets == 0 && !ps_none);
+    power_on();  // the start: modem sleep, whatever was asked before it
+    CHECK(ps_now == WIFI_PS_MIN_MODEM && !ps_none);
+    yk_wifi_set_awake(true);  // the loop's next tick
+    CHECK(ps_now == WIFI_PS_NONE && ps_none);
+}
+
 int main(int argc, char **argv) {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
     test_moved_in();
@@ -984,6 +1037,7 @@ int main(int argc, char **argv) {
     test_store_drops_link();
     test_full_and_list();
     test_built_before();
+    test_awake();
     // Through all of it: no password printed or logged; no esp_wifi call from the event task or under `lock`;
     // no wait on a mutex already held (a deadlock on the device); flash never held flash_store's stand-in.
     static const char *const secrets[] = {"homepass", "officepass", "officepw1", "wrong-password", "hotspot1",
