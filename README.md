@@ -2,10 +2,10 @@
 
 给 Tikpal Voice（带圆形屏幕的语音设备）做应用（扩展固件）用的开发包：公共组件的源码、应用模板、写进 Tikpal Voice 和看日志的工具，加一条 `kit` 命令。应用装在 Tikpal Voice 的位置 2、3 上，由 Tikpal 主固件打开，双击侧键开应用环回到主固件。
 
-> **不收 PR。** 应用在开发者平台 [developer.tikpal.ai](https://developer.tikpal.ai) 上建、交审核，代码放在你自己的仓库里；要改开发包，开「需求」单。流程见 [AGENTS.md](AGENTS.md)。
+> **不收 PR。** 应用在开发者平台 [developer.tikpal.ai](https://developer.tikpal.ai) 上建、交审核，只交编好的程序，源码留在你自己那里；要改开发包，开「需求」单。流程见 [AGENTS.md](AGENTS.md)。
 > **No pull requests.** Make your app and submit it for review on the developer platform,
-> [developer.tikpal.ai](https://developer.tikpal.ai), with its code in your own repository; to change the kit, open a
-> Request issue. The process is in [AGENTS.md](AGENTS.md).
+> [developer.tikpal.ai](https://developer.tikpal.ai): you hand in the built program and keep the source yourself. To
+> change the kit, open a Request issue. The process is in [AGENTS.md](AGENTS.md).
 
 原名 Yaykit 开发包（`vzheng56/yaykit-devkit`），旧地址会自动跳到这里，已经建好的应用不用改。
 
@@ -63,7 +63,7 @@ cd my-timer
 | [app.json](docs/app-json.md) | 应用清单的每个字段 |
 | [设备公共 API](docs/device-api.md) | 云能力怎么用、权限、规矩 |
 | [兼容检查清单](docs/checklist.md) | 自测和审核都照它 |
-| [审核规则](docs/review-rules.md)（[English](docs/review-rules.en.md)） | 我们的 AI 审核照它读你的代码和商店素材；你也可以先让自己的 AI 照它审一遍 |
+| [审核规则](docs/review-rules.md)（[English](docs/review-rules.en.md)） | 我们审核照它看你交的程序、小程序和商店素材；你也可以先让自己的 AI 照它审一遍自己的源码 |
 | [小程序](docs/miniapp.md)（[English](docs/miniapp.en.md)） | 手机 App 里的网页：起项目、浏览器预览、桥的接口、打包和检查（`./kit miniapp`，要 Node.js 20+；第一版只开给受邀的开发者） |
 
 用 Claude Code 开发的，`kit new` 已经把 skill（`skills/tikpal-app`，交审前自审用的 `skills/tikpal-review`）放进应用仓库的 `.claude/skills/`，打开就会用上。
@@ -76,14 +76,14 @@ cd my-timer
 | `AGENTS.md`、`CLAUDE.md` | 完整流程，写给帮你写应用的 AI（`CLAUDE.md` 只是指过去） |
 | `CONTRIBUTING.md` | 不收 PR：交应用去开发者平台，改开发包开「需求」单 |
 | `DEVELOPER-TERMS.md` | 开发者协议的草稿（待律师定稿，现在不生效） |
-| `.github/` | 「需求」单的表单；审核重编、模板编译、自动关 PR 的工作流 |
+| `.github/` | 「需求」单的表单；模板编译、自动关 PR 的工作流（以前审核重编用的工作流不再用了） |
 | `firmware/components/` | 公共组件，带源码，只读 |
 | `firmware/assets/` | 伙伴的图：`yaykit_ui` 编进去用 |
 | `firmware/_template/` | 应用模板：一个能跑的计数器，带 `app.json` 和主机测试；`kit new` 从它起步 |
 | `firmware/partitions/` | Tikpal Voice 的分区表（yaykit-v1） |
 | `firmware/tools/yay_dev.py` | 写进 Tikpal Voice、看日志、截图、看内存（`kit` 用它） |
-| `tools/` | `./kit check` 的检查（`check_app.py`）；`./kit submit` 打提交包、登录了就交审（`submit_app.py`）；`./kit login`、`logout`、`status`、`mcp` 跟开发者平台打交道（`developer.py`）；比两份镜像是不是同一份代码（`compare_images.py`：Mac 和 Linux 编的只差 ELF 哈希和两处校验）；审核重编时把产物封给 Tikpal 的审核机（`seal_artifact.py`，`Rebuild` 工作流用） |
-| `review/` | 审核用的系统函数名单（`symbols.json`）：平台的机器审照它查你的固件调了什么，你本地也能照它看；审核机的公钥（`rebuild-seal.pub`）：这个仓库是公开的，重编你的应用留下的产物（源码清单、ELF、编译输出）只封给审核机看 |
+| `tools/` | `./kit check` 的检查（`check_app.py`）；`./kit submit` 打提交包、登录了就交审（`submit_app.py`）；`./kit login`、`logout`、`status`、`mcp` 跟开发者平台打交道（`developer.py`）；`compare_images.py`、`seal_artifact.py` 是以前审核重编时用的，现在审核不重编，不用管它们 |
+| `review/` | 审核用的系统函数名单（`symbols.json`）：平台的机器审照它查你交的程序调了什么，你本地也能照它看；`rebuild-seal.pub` 是以前审核重编时用的公钥，现在不用 |
 | `config/` | 编译设置：应用仓库用的（`app.defaults`），提交用的那份（`release.defaults`） |
 | `app/` | `kit new` 放进新应用仓库的几个文件 |
 | `docs/` | 上面那些文档 |

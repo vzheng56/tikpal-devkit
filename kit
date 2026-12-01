@@ -43,10 +43,10 @@ Tikpal 开发包 ${VERSION}（Tikpal 主固件 $(field yay) 起，接口级别 $
   ./kit info                    Tikpal Voice 上现在跑的是什么
                                 插着不止一台 Tikpal Voice 时，用 YAYKIT_PORT=/dev/cu.usbmodem… 选一台
   ./kit check                   提交前的检查：清单、版本、开发包没改过、改动都提交了、提交用的那份编过且合规
-  ./kit submit --notes <这一版做了什么> [--no-upload] [--miniapp-only] [--ci-sha <SHA-256>]
-                                打提交包 <slug>-<版本>.tikpal（源码、清单、镜像、小程序、自测报告）；登录了就上传、交审，
-                                打出提交编号（--notes 给用户看）。--no-upload 只打包；--ci-sha 填应用仓库 CI 里
-                                ./kit check 打的那一串，重编就要一字不差
+  ./kit submit --notes <这一版做了什么> [--no-upload] [--miniapp-only]
+                                打提交包 <slug>-<版本>.tikpal：只交程序，不交源码（清单、镜像和它的 ELF、map、编译设置、
+                                小程序、自测报告）；不要 GitHub、不用推，改动要提交，这一版的源码自己留好。登录了就上传、
+                                交审，打出提交编号（--notes 给用户看）。--no-upload 只打包
   ./kit status [--for-ai]       审核到哪了、下一步谁做什么；被退回时按文件和行列出拦下的问题，以它为准。
                                 --for-ai 打出开发者平台写给你的 AI 的那段话
   ./kit version                 这个应用用的开发包版本

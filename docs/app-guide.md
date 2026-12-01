@@ -318,7 +318,8 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 ## 8. 内存
 
 - **内部 RAM 最低不能低于 40,000 字节**（低于 60,000 字节要在应用仓库的 README 里写明原因，审核看代码时会读）。看 `./kit info` 的 `heap.internalMinSinceReady`：从 `yk_app_ready()` 起算的最低，拿原数和 40,000 比，不换算成 KB。`./kit heap` 的 `internal_min` 是开机以来的老读数，偏低，不拿它比。
-- 大东西放 PSRAM：图、音频缓冲、大任务的栈（`xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)`）。
+- 大东西放 PSRAM：图、音频缓冲、不碰闪存的大任务的栈（`xTaskCreatePinnedToCoreWithCaps(..., MALLOC_CAP_SPIRAM)`）。
+- **碰闪存的任务，栈要在内部 RAM**：读写 NVS、写存储区、起 Wi-Fi（`yk_wifi_start()`）、云和账号（`yk_cloud_*`、`yk_account_token()`，取到的令牌存进 NVS）都碰闪存。那时缓存关着，栈在 PSRAM 上 ESP-IDF 直接 assert、重启。这些放在 `app_main` 或栈在内部 RAM 的任务里做（[审核规则](review-rules.md) F-12）。
 - 画伙伴（1.10 起）：用户选的不是 Pip 时，第一次画 `yk_yay` 读进它的图包，约 63 万字节 PSRAM，不占内部 RAM，这次运行一直留着；画 Pip、不画伙伴的应用一点不占。用 `yk_yay_buddy()` 指定别的伙伴时（比如图鉴），每读到一个伙伴的图包就各多留一份；伙伴区只存当前伙伴和上一个，所以最多两份，约 127 万字节 PSRAM。
 - 用卡（1.10 起）：挂着约 760 字节内部 RAM，读写时再多约 4.9 KB（内部 RAM 紧时 1.3 KB）；FatFs 的缓冲在 PSRAM（`CONFIG_FATFS_ALLOC_PREFER_EXTRAM=y`）。不用时卸下，就不占。
 - 用网络、TLS 的应用，`sdkconfig.defaults` 照主固件省内部 RAM：
@@ -338,6 +339,11 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 ### 更新记录
 
 只记组件（`firmware/`）的变化和换版本要做的事；别的文档和工具的改动看开发包仓库的提交。
+
+**1.14**（接口级别还是 7，组件没变）：
+
+- **只交程序，不交源码**：`./kit submit` 打的包不再带源码，换成这台机器上 `./kit build --release` 编出来的镜像和它的编译产物（ELF、map、编译设置），打包时核 ELF 就是编出这个镜像的那份。应用仓库不用放到 GitHub，也不用推；改动照旧要提交，每个发出去的版本的源码自己留好。`--ci-sha`、`--image` 不要了。用 1.13 及以前的开发包打的包照样收。
+- **自己联网要声明 `network`**：应用自己连 Wi-Fi 上网或进局域网，`app.json` 的 `permissions.device` 写 `network`，先在「能力和权限」申请。只用开发包的云能力（`yk_cloud_*`）的不用写。镜像里有网络，却既没有云能力也没有 `network`，交不上。1.13 及以前的开发包写不进这一项，要用它先 `./kit update 1.14`。
 
 **1.13**（11-29 随 Tikpal 主固件 0.3.1 发；接口级别 7。1.12 随 Tikpal 主固件 0.2.0 发，接口级别还是 6，`CONFIG_YK_REGIONS` 关着）：
 

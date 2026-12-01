@@ -1,0 +1,35 @@
+{
+  "about": "开发包官方的开机文件（yaykit-v1 应用位）：整包里除了应用本身，网页安装器整机刷写时还写的四样的 SHA-256。bootloader、分区表、ota_data_initial.bin 是这一版开发包的模板用官方编译设置（config/release.defaults）编出来的，按 build 里的路径；yaykit_fonts.bin 是开发包带的字体包（firmware/components/yaykit_board/fonts/cjk/），写所有应用共用的字体分区。同一版开发包，不分应用、不分 Mac 还是 ESP-IDF 5.5.5 的容器，逐字节一样。平台收只交程序的包时，包里带了哪样就要跟这里的一样（manifest.boot_files）；签名打包一律用官方那份（BOSS-2 #2883 7300245200、#3380）。按开发包标签查，只加不删；导出新的一版前要有它这一行（devkit-check.ts bootFilesProblem），开发包的 Template 工作流在 Linux 上每次编完再核一遍。v1.10 没有单独发过。",
+  "kits": {
+    "v1.9": {
+      "bootloader/bootloader.bin": "383be7c3e0757ea43f7886d1483456cef4f72d6fd33fb4024ad42aa89689d7a5",
+      "partition_table/partition-table.bin": "a78519a62f0aa0e995b941109b662599635cfd32bf8f4733284a445168233ed3",
+      "ota_data_initial.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
+      "yaykit_fonts.bin": "e3c04e9e6154d4af75d78f2326310142d20f570e48f7ae83f72e454040103e33"
+    },
+    "v1.11": {
+      "bootloader/bootloader.bin": "383be7c3e0757ea43f7886d1483456cef4f72d6fd33fb4024ad42aa89689d7a5",
+      "partition_table/partition-table.bin": "a78519a62f0aa0e995b941109b662599635cfd32bf8f4733284a445168233ed3",
+      "ota_data_initial.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
+      "yaykit_fonts.bin": "e3c04e9e6154d4af75d78f2326310142d20f570e48f7ae83f72e454040103e33"
+    },
+    "v1.12": {
+      "bootloader/bootloader.bin": "383be7c3e0757ea43f7886d1483456cef4f72d6fd33fb4024ad42aa89689d7a5",
+      "partition_table/partition-table.bin": "a78519a62f0aa0e995b941109b662599635cfd32bf8f4733284a445168233ed3",
+      "ota_data_initial.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
+      "yaykit_fonts.bin": "e3c04e9e6154d4af75d78f2326310142d20f570e48f7ae83f72e454040103e33"
+    },
+    "v1.13": {
+      "bootloader/bootloader.bin": "383be7c3e0757ea43f7886d1483456cef4f72d6fd33fb4024ad42aa89689d7a5",
+      "partition_table/partition-table.bin": "a78519a62f0aa0e995b941109b662599635cfd32bf8f4733284a445168233ed3",
+      "ota_data_initial.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
+      "yaykit_fonts.bin": "e3c04e9e6154d4af75d78f2326310142d20f570e48f7ae83f72e454040103e33"
+    },
+    "v1.14": {
+      "bootloader/bootloader.bin": "383be7c3e0757ea43f7886d1483456cef4f72d6fd33fb4024ad42aa89689d7a5",
+      "partition_table/partition-table.bin": "a78519a62f0aa0e995b941109b662599635cfd32bf8f4733284a445168233ed3",
+      "ota_data_initial.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
+      "yaykit_fonts.bin": "e3c04e9e6154d4af75d78f2326310142d20f570e48f7ae83f72e454040103e33"
+    }
+  }
+}

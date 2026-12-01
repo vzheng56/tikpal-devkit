@@ -465,7 +465,7 @@ npm run build
 |---|---|
 | `npm run build` | 打包并检查。`-- --no-zip` 不打 zip，`-- --zip <文件>` 换个名字 |
 | `npm run check` | 只检查 `dist/`；`npm run check -- my-timer-0.1.0.zip` 检查 zip |
-| `npm run verify` | 在别处再打一遍，跟 `dist/` 逐字节比。同一份源码在哪台电脑上打都一样，审核就是这么核的 |
+| `npm run verify` | 在别处再打一遍，跟 `dist/` 逐字节比。同一份源码在哪台电脑上打都一样：审核读的是你交的 `dist/`，抽查时拿你交来的源码这么核 |
 | `npm run typecheck` | 类型检查 |
 
 - **改版本号**：改 `manifest.json` 的 `version`（三段式，比如 0.1.1），`package.json` 的 `version` 一起改。

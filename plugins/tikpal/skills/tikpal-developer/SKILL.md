@@ -31,11 +31,11 @@ description: 把 Tikpal Voice 应用发布到 Tikpal 开发者平台（developer
 | 3 写代码、自测 | 你 | skill `tikpal-app`；`./kit build`、`./kit install --slot 2`、`./kit build --release`、`./kit check` 最后一行要「✓ 都过了」 |
 | 4 建应用 | 你，先问开发者 | `create_app`（slug、名字、要哪些能力、给谁用都先问）；回的 `number` 写进 `app.json` 的 `voiceCode.number` |
 | 5 商店素材 | 开发者提供 | `get_store_listing` 看 `missing`；他给了图和文字，你用 `upload_image`、`update_store_listing` 填，直到 `missing` 是空的 |
-| 6 推代码 | 你 | 推到开发者自己的 GitHub **公开**仓库：审核按提交号重编 |
-| 7 打包 | 你 | 有 `./kit login` 的开发包用 `./kit submit --no-upload`，1.9 用 `./kit submit`：都写出 `<slug>-<版本>.tikpal` |
+| 6 提交进 git | 你 | 改动都提交进开发者本地的 git（不用推，不交源码），包里记下提交号；每个发出去的版本，请开发者留好源码和开发包版本，抽查时要交 |
+| 7 打包 | 你 | 有 `./kit login` 的开发包用 `./kit submit --no-upload`，1.9 用 `./kit submit`：都写出 `<slug>-<版本>.tikpal`。只交程序的开发包打的包里是编好的程序、`app.json`、打包后的小程序和自测报告，没有源码 |
 | 8 交审 | 你 | `create_upload`（slug、包的字节数、`shasum -a 256` 的值）→ 在同一个 shell 里跑它给的命令（先设 `TIKPAL_PACKAGE=<包的路径>`）→ `submit_version`（`notes` 是给用户看的「这一版做了什么」，先问开发者） |
 | 9 等结果 | 你 | `wait_for_change`，见第 4 节 |
-| 10 发出去 | 平台自动 | AI 审过、真机测过、签好名，平台照规则先发给测试名单（名单用 `set_testers` 设），再发正式版；你不发，开发者也不用点 |
+| 10 发出去 | 平台自动 | 机器查过、AI 审过、多核过、真机测过、签好名，平台照规则先发给测试名单（名单用 `set_testers` 设），再发正式版；你不发，开发者也不用点 |
 
 ## 4. 交上去以后：每个状态做什么
 
@@ -47,7 +47,7 @@ description: 把 Tikpal Voice 应用发布到 Tikpal 开发者平台（developer
 | `status` | 意思 | 你做什么 |
 |---|---|---|
 | `checking`、`ai_review` | 机器检查、AI 审，几分钟 | 用 `wait_for_change` 等 |
-| `returned` | 被退回了 | `get_findings`（`submission.id`）读每一条：标 `block` 的全改，`suggest` 的能改就改；为什么退回只以它为准，不猜，不只改第一条。改完重新打包、推代码、再交（被退回的版本号可以原样再交） |
+| `returned` | 被退回了 | `get_findings`（`submission.id`）读每一条：标 `block` 的全改，`suggest` 的能改就改；为什么退回只以它为准，不猜，不只改第一条。改完提交进 git、重新打包、再交（被退回的版本号可以原样再交） |
 | `held` | Tikpal 在核，原因在 `now`，一般一天内回 | 不重交、不撤回，告诉开发者在等什么 |
 | `device`、`signing` | Tikpal 排队做真机测试、签名，可能要一两天 | 不重交、不撤回，这不是卡住了 |
 | `preview` | 发给开发者和测试名单了 | 不用做什么：平台照规则接着发正式版，你不发，开发者也不用点 |

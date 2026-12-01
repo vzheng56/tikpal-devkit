@@ -465,7 +465,7 @@ Then it checks the package against the contract (section 4), lists any problems,
 |---|---|
 | `npm run build` | Build and check. `-- --no-zip` for no zip, `-- --zip <file>` for another name |
 | `npm run check` | Check `dist/` only; `npm run check -- my-timer-0.1.0.zip` checks the zip |
-| `npm run verify` | Build again elsewhere and compare with `dist/` byte for byte. The same sources build the same on any computer; that is how review knows |
+| `npm run verify` | Build again elsewhere and compare with `dist/` byte for byte. The same sources build the same on any computer: the review reads the `dist/` you hand in, and a spot check holds the source you hand in to it this way |
 | `npm run typecheck` | Type checking |
 
 - **A new version**: change `version` in `manifest.json` (three parts, such as 0.1.1), and `version` in `package.json` with it.

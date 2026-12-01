@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
 """kit submit: packs one version of an app for review and, the kit signed in (kit login), uploads and submits it.
 
-  submit_app.py <kit> <app> [--notes <text>] [--no-upload] [--miniapp-only] [--ci-sha <sha256>] [--image <file>]
-                [--no-check] [--heap <file>] [--out <file>] [--url <site>] [--lang zh|en]
+  submit_app.py <kit> <app> [--notes <text>] [--no-upload] [--miniapp-only] [--no-check] [--heap <file>]
+                [--out <file>] [--url <site>] [--lang zh|en]
 
-The package (<slug>-<version>.tikpal, a zip) holds the source as `git archive HEAD` gives it (the kit in devkit/ is
-named by its tag and commit, not copied), app.json, the release image built here, the 小程序's zip, kit check's
-output and what else the developer adds (report/heap.json from --heap, report/ai-selfreview.json, report/shots/*.png),
-and submission.json listing each file with its SHA-256 (Tikpal's contract, packages/contracts/src/submissions.ts).
-Review rebuilds the firmware from the commit; the image here is only compared with it.
+The package (<slug>-<version>.tikpal, a zip) holds the program, not the source (只交程序, format 2): app.json, the
+release image built here (firmware/), what it was built with from build-release (build/: the ELF, its map, the build's
+description and settings, and the bootloader, partition table and 应用码 number when there are), the 小程序's zip,
+kit check's output and what else the developer adds (report/heap.json from --heap, report/ai-selfreview.json,
+report/shots/*.png), and submission.json listing each file with its SHA-256 (Tikpal's contract,
+packages/contracts/src/submissions.ts). No repository is needed and nothing is pushed: the version is built from a
+clean commit, whose number goes in for the developer's own record (they keep each released version's source).
 
 It never changes the repository. Signed in, it then uploads the package and submits it to the developer platform with
 --notes (what this version does, shown to users), and prints the submission's number; `kit status` follows it (both in
-developer.py). --no-upload, or not signed in, only packs, as before: the package is uploaded on the site then.
---miniapp-only packs a version that changes only the 小程序 (no image, no kit check). --no-check packs without running kit check or anything of the app's (the review runs them).
---ci-sha is the SHA-256 the app repository's CI printed: given, the rebuild must match it byte for byte. --image packs
-another build of this version (the CI's, downloaded) instead of build-release's. Standard library only.
+developer.py). --no-upload, or not signed in, only packs, as before: the package is uploaded on the site or with the
+MCP's create_upload then. --miniapp-only packs a version that changes only the 小程序 (no image, no build, no kit
+check). --no-check packs without running kit check. Standard library only.
 """
 import datetime
 import hashlib
@@ -25,18 +26,18 @@ import os
 import re
 import subprocess
 import sys
-import tarfile
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import developer  # noqa: E402
 
-FORMAT = 1
+FORMAT = 2
+# build-release's files that go into build/ beside the ELF and its map: the first three every build has
+BUILD_REQUIRED = ["project_description.json", "flasher_args.json", "sdkconfig"]
+BUILD_OPTIONAL = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "yk_voice_code.txt"]
 PACKAGE_MAX = 30 * 1024 * 1024
 FILES_MAX = 5000
 SHOTS_MAX = 8
-SHA256 = re.compile(r"^[0-9a-f]{64}$")
-GITHUB = re.compile(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 SEMVER = re.compile(r"^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,5})$")
 # Zip entries get one fixed time, so the same files always make the same package.
 FIXED_TIME = (1980, 1, 1, 0, 0, 0)
@@ -53,22 +54,6 @@ def git(cwd, *args):
 
 def sha256_of(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def github_repository(app):
-    """The app repository's address on GitHub, https://github.com/<owner>/<repo>, from a remote that has HEAD."""
-    remotes = (git(app, "remote") or "").split()
-    for name in ["origin"] + [r for r in remotes if r != "origin"]:
-        if name not in remotes:
-            continue
-        m = GITHUB.match(git(app, "remote", "get-url", name) or "")
-        if not m:
-            continue
-        pushed = git(app, "branch", "-r", "--contains", "HEAD") or ""
-        if not any(line.strip().startswith(name + "/") for line in pushed.splitlines()):
-            raise Stop(f"这个提交还没推到 {name}（GitHub）：审核按提交号从 GitHub 重编，先 git push 再 ./kit submit")
-        return f"https://github.com/{m.group(1)}/{m.group(2)}"
-    raise Stop("应用仓库没有 GitHub 上的远端：第一版审核要从 GitHub 按提交号重编，先建好仓库、推上去")
 
 
 def read_json(path, what):
@@ -99,28 +84,30 @@ def miniapp_part(app, slug):
     return version, f"miniapp/{slug}-{version}.zip", data
 
 
-def firmware_part(app, version, image_path):
-    """The release image: build-release's (./kit build --release), or --image's."""
-    if image_path:
-        data = open(image_path, "rb").read()
-        name = os.path.basename(image_path)
-    else:
-        desc = read_json(os.path.join(app, "build-release", "project_description.json"), "build-release（先 ./kit build --release）")
-        if desc.get("project_version") != version:
-            raise Stop(f"build-release 是 {desc.get('project_version')} 编的，不是 {version}：重新 ./kit build --release")
-        name = desc["app_bin"]
-        data = open(os.path.join(app, "build-release", name), "rb").read()
-    if len(data) < 0x200 or data[0] != 0xE9:
-        raise Stop(f"{name} 不是 ESP 应用镜像")
-    return f"firmware/{name}", data
-
-
-def source_tar(app):
-    """git archive HEAD: committed files only, devkit/ left out (a submodule is not archived)."""
-    r = subprocess.run(["git", "-c", "safe.directory=*", "-C", app, "archive", "--format=tar", "HEAD"], capture_output=True)
-    if r.returncode:
-        raise Stop("git archive 没成功：" + r.stderr.decode("utf-8", "replace").strip())
-    return r.stdout
+def firmware_part(app, version):
+    """The release image (./kit build --release) and what it was built with, by their paths in the package: the image
+    under firmware/, the ELF, its map and the build's files under build/. The ELF has to be the one the image was made
+    from: its SHA-256 is in the image's app description."""
+    build = os.path.join(app, "build-release")
+    desc = read_json(os.path.join(build, "project_description.json"), "build-release（先 ./kit build --release）")
+    if desc.get("project_version") != version:
+        raise Stop(f"build-release 是 {desc.get('project_version')} 编的，不是 {version}：重新 ./kit build --release")
+    name, elf = os.path.basename(desc.get("app_bin", "")), os.path.basename(desc.get("app_elf", ""))
+    if not name or not elf.endswith(".elf"):
+        raise Stop("build-release 的 project_description.json 不全：重新 ./kit build --release")
+    image = open(os.path.join(build, name), "rb").read() if os.path.isfile(os.path.join(build, name)) else b""
+    if len(image) < 0x200 or image[0] != 0xE9:
+        raise Stop(f"{name} 不是 ESP 应用镜像：重新 ./kit build --release")
+    files = {f"firmware/{name}": image}
+    for i, rel in enumerate([elf, elf[:-4] + ".map"] + BUILD_REQUIRED + BUILD_OPTIONAL):
+        path = os.path.join(build, *rel.split("/"))
+        if os.path.isfile(path):
+            files[f"build/{rel}"] = open(path, "rb").read()
+        elif i < 2 + len(BUILD_REQUIRED):
+            raise Stop(f"build-release 里没有 {rel}：重新 ./kit build --release")
+    if hashlib.sha256(files[f"build/{elf}"]).digest() not in image:
+        raise Stop(f"build-release 的 {elf} 不是编出 {name} 的那份：重新 ./kit build --release")
+    return f"firmware/{name}", f"build/{elf}", f"build/{elf[:-4]}.map", files
 
 
 def run_check(kit, app):
@@ -137,53 +124,37 @@ def made_at():
     return now.isoformat()
 
 
-def pack(kit, app, miniapp_only=False, ci_sha=None, image=None, no_check=False, heap=None, platform=None):
+def pack(kit, app, miniapp_only=False, no_check=False, heap=None, platform=None):
     """(file name, package bytes, submission.json) for the app at `app`; Stop says why not."""
     kit_info = read_json(os.path.join(kit, "devkit.json"), "devkit.json")
     spec = read_json(os.path.join(app, "app.json"), "app.json")
     slug, version = spec.get("slug", ""), spec.get("version", "")
     if not slug or not SEMVER.match(str(version)):
         raise Stop("app.json 要有 slug 和三段式的 version")
-    if ci_sha is not None and not SHA256.match(ci_sha):
-        raise Stop("--ci-sha 是 64 位小写十六进制的 SHA-256（应用仓库 CI 里 ./kit check 打的那一串）")
-    if miniapp_only and (ci_sha or image):
-        raise Stop("--miniapp-only 不带镜像，不用 --ci-sha、--image")
 
     if git(app, "status", "--porcelain", "--untracked-files=no"):
-        raise Stop("有没提交的改动：审核按提交号重编，没提交的不算。提交以后再 ./kit submit")
+        raise Stop("有没提交的改动：交的程序要从一个提交编出来，这一版的源码你自己留好。提交、重新 ./kit build --release，再 ./kit submit")
     commit = git(app, "rev-parse", "HEAD")
-    tree = git(app, "rev-parse", "HEAD^{tree}")
-    if not commit or not tree:
+    if not commit:
         raise Stop("这里不是一个有提交的 git 仓库")
-    repository = github_repository(app)
     devkit = os.path.join(app, "devkit")
     tag = git(devkit, "describe", "--tags", "--exact-match") if os.path.isdir(devkit) else None
     kit_commit = git(devkit, "rev-parse", "HEAD") if tag else None
     if not tag or not re.match(r"^v\d{1,3}\.\d{1,3}$", tag) or git(devkit, "status", "--porcelain"):
         raise Stop("devkit/ 不在开发包的正式版本上，或者被改过：./kit update <版本> 换回去，提交以后再交")
 
-    files = {"app.json": open(os.path.join(app, "app.json"), "rb").read(), "source.tar": source_tar(app)}
-    manifest = {
-        "format": FORMAT,
-        "slug": slug,
-        "parts": [],
-        "repository": repository,
-        "commit": commit,
-        "tree": tree,
-        "devkit": {"tag": tag, "commit": kit_commit},
-    }
+    files = {"app.json": open(os.path.join(app, "app.json"), "rb").read()}
+    manifest = {"format": FORMAT, "slug": slug, "parts": [], "commit": commit, "devkit": {"tag": tag, "commit": kit_commit}}
     if not miniapp_only:
         if not no_check:
             files["report/kit-check.txt"] = run_check(kit, app).encode("utf-8")
-        path, data = firmware_part(app, version, image)
-        digest = sha256_of(data)
-        on_linux = (platform or sys.platform).startswith("linux")
-        built = "linux" if (ci_sha == digest or (on_linux and not image)) else "mac"
-        if built == "linux" and ci_sha and ci_sha != digest:
-            raise Stop("这台 Linux 上编的镜像跟 --ci-sha 不一样：多半是 CI 编的不是这个提交，或者本机有没提交的东西")
-        files[path] = data
+        path, elf, mapfile, built_files = firmware_part(app, version)
+        files.update(built_files)
+        data = built_files[path]
+        built = "linux" if (platform or sys.platform).startswith("linux") else "mac"
         manifest["parts"].append("firmware")
-        manifest["firmware"] = {"version": version, "file": path, "size": len(data), "sha256": digest, "built": built, "ciSha256": ci_sha}
+        manifest["firmware"] = {"version": version, "file": path, "size": len(data), "sha256": sha256_of(data), "built": built,
+                                "ciSha256": None, "elf": elf, "map": mapfile}
     has_miniapp = "miniapp" in spec or os.path.exists(os.path.join(app, "miniapp", "manifest.json"))
     if miniapp_only and not has_miniapp:
         raise Stop("--miniapp-only，但这个应用没有小程序（app.json 没有 miniapp 一段）")
@@ -231,18 +202,12 @@ def pack(kit, app, miniapp_only=False, ci_sha=None, image=None, no_check=False, 
     return f"{slug}-{name_version}.tikpal", package, manifest
 
 
-def tar_files(data):
-    """Paths in a tar, for the summary."""
-    with tarfile.open(fileobj=io.BytesIO(data)) as t:
-        return [m.name for m in t.getmembers() if m.isfile()]
-
-
 def main(argv):
     if len(argv) < 3:
         print(__doc__.strip().splitlines()[2].strip())
         return 2
     kit, app, rest = argv[1], argv[2], argv[3:]
-    opts = {"miniapp_only": False, "ci_sha": None, "image": None, "no_check": False, "heap": None}
+    opts = {"miniapp_only": False, "no_check": False, "heap": None}
     out = notes = site = lang = None
     upload = True
     i = 0
@@ -252,7 +217,10 @@ def main(argv):
             opts[a[2:].replace("-", "_")] = True
         elif a == "--no-upload":
             upload = False
-        elif a in ("--ci-sha", "--image", "--out", "--heap", "--notes", "--url", "--lang") and i + 1 < len(rest):
+        elif a in ("--ci-sha", "--image"):
+            print(f"✗ {a} 不用了：交的是这台机器上 ./kit build --release 编出来的程序，连同它的 ELF 和 map。编好直接 ./kit submit")
+            return 2
+        elif a in ("--out", "--heap", "--notes", "--url", "--lang") and i + 1 < len(rest):
             i += 1
             if a == "--out":
                 out = rest[i]
@@ -290,14 +258,13 @@ def main(argv):
     path = out or os.path.join(app, name)
     with open(path, "wb") as f:
         f.write(package)
-    print(f"· 提交号 {manifest['commit']}，开发包 {manifest['devkit']['tag']}，{manifest['repository']}")
+    print(f"· 只交程序，不交源码。提交号 {manifest['commit']}（这一版的源码你自己留好），开发包 {manifest['devkit']['tag']}")
     if "firmware" in manifest:
         fw = manifest["firmware"]
-        where = "CI 编的，审核重编要一字不差" if fw["built"] == "linux" and fw["ciSha256"] else ("这台机器编的" if fw["built"] == "mac" else "Linux 上编的")
-        print(f"· 固件 {fw['version']}：{os.path.basename(fw['file'])}，SHA-256 {fw['sha256']}（{where}）")
+        built = sorted(p[len("build/"):] for p in manifest["files"] if p.startswith("build/"))
+        print(f"· 固件 {fw['version']}：{os.path.basename(fw['file'])}，SHA-256 {fw['sha256']}；连同编译产物 {len(built)} 个（{', '.join(built)}）")
     if "miniapp" in manifest:
         print(f"· 小程序 {manifest['miniapp']['version']}：{manifest['miniapp']['size']} 字节")
-    print(f"· 源码 {len(tar_files(package_file(package, 'source.tar')))} 个文件")
     if not signed:
         print(f"✓ 打好了：{path}（{len(package)} 字节）。")
         if upload:
@@ -317,11 +284,6 @@ def main(argv):
         return 1
     print(f"✓ 交上去了：提交 {sub.get('id')}（{sub.get('state')}）。./kit status 看进度；被退回时它按文件和行列出拦下的问题。")
     return 0
-
-
-def package_file(package, name):
-    with zipfile.ZipFile(io.BytesIO(package)) as z:
-        return z.read(name)
 
 
 if __name__ == "__main__":

@@ -8,13 +8,12 @@
 - 一台测试用的 Tikpal Voice，装着 Tikpal 主固件（正式版就行），连着 Wi-Fi。
 - 一个 Tikpal 账号：自己注册，在 Tikpal App 里扫码绑你测试用的 Tikpal Voice，再把账号**私下**告诉我们（不要写在公开的单子里）。我们把它加进内部测试名单，给你开发用的点数。
 - 一根能传数据的 USB-C 线。
-- 你自己的 GitHub 账号。
 
 ## 1. 装环境（只做一次）
 
 ```bash
-git clone https://github.com/vzheng56/yaykit-devkit.git
-cd yaykit-devkit
+git clone https://github.com/vzheng56/tikpal-devkit.git
+cd tikpal-devkit
 ./kit setup
 ```
 
@@ -39,14 +38,9 @@ cd my-timer
 | `kit` | 这个应用的 `kit` 命令 |
 | `CLAUDE.md`、`.claude/skills/tikpal-app/` | 给 Claude Code 看的规矩和做法 |
 
-在 GitHub 上建一个空仓库，推上去。仓库要公开，审核时我们按提交号拉代码重编；私有仓库现在编不了（加协作者也不行），以后改成用交审时上传的源码重编再说：
+源码留在你这里：交审只交编好的程序，不交源码，也不用推到 GitHub。要不要另外放到哪里备份、公开还是私有，你自己定。改了就提交进 git：交审时 `./kit check` 要没有没提交的改动；每个发出去的版本，源码和开发包版本都留好，抽查时要交（[从想法到上架](from-idea-to-store.md)第 2 节）。
 
-```bash
-git remote add origin git@github.com:<你>/my-timer.git
-git push -u origin main
-```
-
-别人（或换一台电脑）`git clone` 下来以后，第一次跑 `./kit` 会自己把 `devkit/` 拉下来。
+放到别处的仓库，别人（或换一台电脑）`git clone` 下来以后，第一次跑 `./kit` 会自己把 `devkit/` 拉下来。
 
 ## 3. 编译
 
@@ -87,6 +81,7 @@ git push -u origin main
 - 读[应用开发指南](app-guide.md)：组件怎么用、侧键归谁、怎么回到主固件、怎么给伙伴留结果。
 - 读[Tikpal Voice 应用设计规范](round-screen-design.md)：颜色、字号、安全圆、提示怎么写。
 - 把 `counter.c` 换成你的逻辑，把界面换成你的。
+- 要联网的：只用开发包的云能力（`yk_cloud_*`）的，在 `app.json` 的 `capabilities` 里写要哪些就行；应用自己连 Wi-Fi 上网或进局域网的（自己起 Wi-Fi、连自己的服务器或家里的设备），在 `permissions.device` 写 `network`，到开发者平台「能力和权限」申请，批了才能交（[app.json](app-json.md)）。镜像里有网络，却既没要云能力、也没写 `network`，交不上。写了 `network`、又用了麦克风、TF 卡或共享文件夹的，审核看得更仔细。
 - 做完先 `./kit build --release` 再 `./kit check`，全过了照[从想法到上架](from-idea-to-store.md)在开发者平台提交。
 
 ## 出问题了
@@ -97,6 +92,4 @@ git push -u origin main
 | `install` 说找不到 Tikpal Voice | 换一根能传数据的线；`ls /dev/cu.usbmodem*` 要能看到它 |
 | `install` 卡住、Tikpal Voice 黑屏 | 拔线再插；它重启以后照常回到主固件。不要按住侧键插线（那会进下载模式） |
 | 编译说依赖锁变了 | `dependencies.lock` 跟着开发包走，别手改；换开发包版本以后重编一次再提交 |
-| 我 Mac 上编的 SHA-256 和应用仓库 CI 编的、审核重编的对不上 | 正常：Mac 上编的和 Linux（GitHub 的机器、我们审核重编的地方）编的永远差 60 几个字节：乐鑫两个平台的工具链在调试信息里带的路径不一样，ELF 哈希和它带出来的两处校验跟着变，代码和数据一字不差。交审核时用 `./kit submit --ci-sha <CI 里的那一串>` 带上；不带，我们就拿你 Mac 上编的比，只许差这几处。要确认只是这个差别：`python3 devkit/tools/compare_images.py <Mac 上的 .bin> <CI 产物里的 .bin>`，说「代码相同」就对了 |
-| CI 编的 SHA-256 和审核重编的对不上 | 有没提交、没推上去的改动，或者用了别的开发包版本 |
 | 镜像超过 3.5 MB | 少放图和字；图放 PSRAM 解码，别整张编进程序 |

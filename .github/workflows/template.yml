@@ -50,6 +50,27 @@ jobs:
           text = lambda a, b: d[o + a:o + b].split(b'\0')[0].decode()
           print(f"version={text(16, 48)} project={text(48, 80)} idf_ver={text(112, 144)} elf_sha256={d[o + 144:o + 176].hex()}")
           PY
+      # The bootloader, partition table and otadata are the same for every app of this kit (yaykit-v1, on a Mac or here),
+      # as is the font pack it carries: the platform takes a package's only when they are review/boot-files.json's for
+      # this kit, and signing uses those (devkit-check.ts BOOT_FILE_AT, in the main repository).
+      - name: The boot files are review/boot-files.json's for this kit
+        shell: bash
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import hashlib, json, sys
+          kit = "v" + json.load(open("devkit.json"))["version"]
+          listed = json.load(open("review/boot-files.json"))["kits"].get(kit, {})
+          wrong = 0
+          at = {"bootloader/bootloader.bin": "build/bootloader/bootloader.bin",
+                "partition_table/partition-table.bin": "build/partition_table/partition-table.bin",
+                "ota_data_initial.bin": "build/ota_data_initial.bin",
+                "yaykit_fonts.bin": "firmware/components/yaykit_board/fonts/cjk/yaykit_fonts.bin"}
+          for path, where in at.items():
+              got = hashlib.sha256(open(where, "rb").read()).hexdigest()
+              print(f"{path} {got}" + ("" if listed.get(path) == got else f": review/boot-files.json {kit} says {listed.get(path)}"))
+              wrong += listed.get(path) != got
+          sys.exit(1 if wrong else 0)
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: template
@@ -57,4 +78,7 @@ jobs:
             build/yaykit_template.bin
             build/yaykit_template.elf
             build/sdkconfig
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/ota_data_initial.bin
           retention-days: 90

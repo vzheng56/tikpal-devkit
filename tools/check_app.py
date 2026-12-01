@@ -110,7 +110,7 @@ OWN_ACTION = re.compile(r"8|9|1[0-5]")
 # capabilities (miniapp-capabilities.ts): what a manifest may ask for (some level offers it), the level each needs,
 # the kind 1 ones app.json says why for, and the ones only named 小程序 may ask for. Tikpal's tests hold these to the
 # contract (tests/devkit.test.ts).
-DEVICE_HARDWARE = ["microphone", "speaker", "motion", "tf_card", "bluetooth", "bluetooth_unpaired", "vibration"]
+DEVICE_HARDWARE = ["microphone", "speaker", "motion", "tf_card", "bluetooth", "bluetooth_unpaired", "vibration", "network"]
 # The NimBLE host stack the unpaired Bluetooth needs (yaykit_link yk_link_keep.h YK_LINK_HOST_STACK_MIN, 开发包 1.11).
 UNPAIRED_HOST_STACK = 5120
 # The interface level it came with (yaykit_app.h YK_API_LEVEL 6, 开发包 1.11, Yay 0.1.20).
@@ -839,7 +839,7 @@ def check_folders(folders, spec, sources):
 
 
 # permissions.device's names as the developer platform's 「能力和权限」 page says them (apps/web words.ts cap.hardware.*).
-HARDWARE_NAMES = {"microphone": "麦克风", "speaker": "喇叭", "motion": "动作感应", "tf_card": "TF 卡", "bluetooth": "蓝牙", "bluetooth_unpaired": "不配对的蓝牙", "vibration": "振动"}
+HARDWARE_NAMES = {"microphone": "麦克风", "speaker": "喇叭", "motion": "动作感应", "tf_card": "TF 卡", "bluetooth": "蓝牙", "bluetooth_unpaired": "不配对的蓝牙", "vibration": "振动", "network": "联网"}
 
 
 def kit_device(kit_dir):
@@ -883,6 +883,31 @@ def check_device(device, spec, sources):
     for hw in sorted(set(written) & set(device) - set(used)):
         notes.append(f"app.json 的 permissions.device 写了 {hw}，代码里没调 " + "、".join(f"{c}()" for c in device[hw]) +
                      "：用不到就删掉（写了的每一样都要在开发者平台申请过）")
+
+
+# 只交程序 (统管 12-01 选甲, BOSS-1): an app that goes on the network itself (its own Wi-Fi, a server of its own, the
+# local network) writes network in permissions.device and has it approved. Said here, never stopped: these are names
+# the kit's own Wi-Fi and cloud use too, and the platform holds the image itself to it (manifest.network_undeclared).
+# The kit's managed Wi-Fi (yk_wifi_*) is not among them: an app on the kit's cloud starts it as well.
+NETWORK_CALLS = re.compile(r"\b(esp_wifi_\w+|esp_netif_\w+|esp_http_client_\w+|esp_tls_\w+|esp_websocket_client_\w+|esp_mqtt_client_\w+|lwip_\w+|getaddrinfo|socket)\s*\(")
+
+
+def check_network(spec, sources):
+    """The app's own C calling the network itself with no network in permissions.device: said once, where first."""
+    perm = spec.get("permissions") if isinstance(spec.get("permissions"), dict) else {}
+    written = perm.get("device") if isinstance(perm.get("device"), list) else []
+    if "network" in written:
+        return
+    for path, text in sorted(sources.items()):
+        if not C_FILE.search(path) or HOST_TESTS.search(path):
+            continue
+        code = c_names(text)
+        m = NETWORK_CALLS.search(code)
+        if m:
+            notes.append(f"提示：{path}:{line_of(code, m)} 调了 {m.group(1)}()，像是自己联网（连 Wi-Fi 上网或进局域网）：app.json 的 "
+                         "permissions.device 要写 network，再到开发者平台「能力和权限」申请「联网」；只用开发包的云能力（yk_cloud_*）就不用写。"
+                         "镜像里有网络、却既没有云能力也没有 network，交审时平台不收")
+            return
 
 
 def first_arguments(code, name):
@@ -1218,7 +1243,7 @@ def main():
             bad(f"devkit/ 不是开发包的正式版本（被切到了别的提交）：./kit update {kit['version']} 换回 {kit['version']} 版")
     dirty = "" if static else git(app, "status", "--porcelain").stdout.strip()
     if dirty:
-        bad("有没提交的改动（审核按提交号重编，没提交的不算）：\n    " + dirty.replace("\n", "\n    "))
+        bad("有没提交的改动（交的程序要从一个提交编出来，这一版的源码你自己留好）：\n    " + dirty.replace("\n", "\n    "))
     head = "" if static else git(app, "rev-parse", "HEAD").stdout.strip()
 
     build = static or os.path.join(app, "build-release")
@@ -1307,6 +1332,7 @@ def main():
             check_folders(folders, spec, sources)
         if device:
             check_device(device, spec, sources)
+        check_network(spec, sources)
         if voice:
             check_own_actions(voice, spec, sources)
         if pins:
@@ -1337,11 +1363,7 @@ def main():
             print("✗ " + p)
         print(f"有 {len(problems)} 处要改，改完再 ./kit check。")
         return 1
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        print("✓ 都过了：./kit submit --ci-sha 带上面的 SHA-256（这是应用仓库 CI 编的，跟审核重编的环境一样）。")
-    else:
-        print("✓ 都过了。./kit submit --ci-sha 带应用仓库 CI（GitHub 上）里 ./kit check 打的那一串 SHA-256：Mac 上编的和")
-        print("  Linux 上编的差 60 几个字节（ELF 哈希和两处校验，乐鑫两个平台的工具链不一样），代码一样。")
+    print("✓ 都过了。./kit submit --notes '这一版做了什么' 交这台机器编的这一份（只交程序，不交源码）。")
     return 0
 
 

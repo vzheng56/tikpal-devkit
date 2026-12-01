@@ -190,7 +190,7 @@
             }
           },
           "hardware": {
-            "maxItems": 7,
+            "maxItems": 8,
             "type": "array",
             "items": {
               "type": "string",
@@ -201,7 +201,8 @@
                 "tf_card",
                 "bluetooth",
                 "bluetooth_unpaired",
-                "vibration"
+                "vibration",
+                "network"
               ]
             }
           },
