@@ -30,6 +30,12 @@
       "partition_table/partition-table.bin": "a78519a62f0aa0e995b941109b662599635cfd32bf8f4733284a445168233ed3",
       "ota_data_initial.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
       "yaykit_fonts.bin": "e3c04e9e6154d4af75d78f2326310142d20f570e48f7ae83f72e454040103e33"
+    },
+    "v1.15": {
+      "bootloader/bootloader.bin": "383be7c3e0757ea43f7886d1483456cef4f72d6fd33fb4024ad42aa89689d7a5",
+      "partition_table/partition-table.bin": "a78519a62f0aa0e995b941109b662599635cfd32bf8f4733284a445168233ed3",
+      "ota_data_initial.bin": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f",
+      "yaykit_fonts.bin": "e3c04e9e6154d4af75d78f2326310142d20f570e48f7ae83f72e454040103e33"
     }
   }
 }

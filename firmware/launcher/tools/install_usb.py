@@ -157,6 +157,9 @@ def install(con, slot, data, slug='', sha256=None, stop_after=None, settle=None,
 
 
 if __name__ == '__main__':
+    if '-h' in sys.argv[1:] or '--help' in sys.argv[1:]:  # no port opened (devkit-check.ts toolProblems)
+        print(__doc__)
+        sys.exit(0)
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     if len(args) < 3:
         sys.exit(__doc__)

@@ -4,6 +4,7 @@
 Only reads and writes the serial port: it never enters download mode, never resets the chip on purpose and never
 erases anything. Opening the port may restart the device once; that changes no data.
 
+  yay_dev.py --help                                      (this, without opening a port)
   yay_dev.py [--port P] info | heap | logs [seconds] [prefix ...]
   yay_dev.py tap | double | hold <ms> | say <seconds> [text]       (development builds, CONFIG_YAY_DEV)
   yay_dev.py state | server <url>                        (main firmware, development builds)
@@ -36,8 +37,6 @@ the recovery, streams the image into the slot, then restarts (the recovery hands
 boots the slot. Slots are numbered 1-3 as on the device (slot 1 is Yay).
 """
 import base64, glob, json, os, struct, sys, time, zlib
-
-import batt_log  # noqa: E402  (beside this file: the dump's lines read back, host tested)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'launcher', 'tools'))
 from install_usb import Console, install  # noqa: E402
@@ -231,6 +230,9 @@ def cmd_motion_log(con, seconds, out):
 def batt_log_once(con):
     """One `yay battery log dump`: batt_log.parse's result for the console's lines up to BATTLOG_END (2 minutes at most:
     a night's log is about 1,000 lines, a few seconds)."""
+    # Only here: batt-log's own (beside this file, host tested), so the other commands run where it is not (开发包 1.13
+    # and 1.14 had yay_dev.py without it: every `kit info`, `logs`, `snap` stopped at the import).
+    import batt_log
     con.s.reset_input_buffer()
     send(con, 'yay battery log dump')
     lines = []
@@ -470,6 +472,9 @@ def main():
         port, args = args[1], args[2:]
     if not args:
         sys.exit(__doc__)
+    if args[0] in ('-h', '--help', 'help'):  # no port opened (devkit-check.ts toolProblems runs it on every export)
+        print(__doc__)
+        return
     if args[0] == 'action':  # the mock's HTTP, not the device's port
         return cmd_action(args[1] if len(args) > 1 else '')
     con = Console(port or default_port())
