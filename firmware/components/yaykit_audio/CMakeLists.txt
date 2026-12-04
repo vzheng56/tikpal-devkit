@@ -7,8 +7,9 @@ idf_component_register(SRCS "yaykit_audio.c" "yk_opus.c" "yk_dsp.c" "yk_fe.c" "y
                   esp_partition esp_timer console mbedtls)
 
 # The speech models: esp-sr's movemodel.py packs the ones sdkconfig selects into srmodels.bin, which `idf.py flash`
-# writes to the `models` partition (above 16 MB; esp-sr's own rule only knows a partition named `model`).
-if(CONFIG_PARTITION_TABLE_CUSTOM AND NOT CMAKE_BUILD_EARLY_EXPANSION)
+# writes to the `models` partition (above 16 MB; esp-sr's own rule only knows a partition named `model`). Only with
+# CONFIG_YK_AUDIO_FLASH_SRMODELS (Kconfig): the partition is the system's, and an app's package never writes it.
+if(CONFIG_YK_AUDIO_FLASH_SRMODELS AND CONFIG_PARTITION_TABLE_CUSTOM AND NOT CMAKE_BUILD_EARLY_EXPANSION)
     partition_table_get_partition_info(models_offset "--partition-name models" "offset")
     if(models_offset)
         idf_component_get_property(sr_dir espressif__esp-sr COMPONENT_DIR)

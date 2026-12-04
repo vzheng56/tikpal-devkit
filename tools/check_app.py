@@ -20,7 +20,10 @@ written, is tf_card's alone). From the kit whose list has `voiceCode` (1.11), th
 is one app.json's voiceCode declares (8–15 in `own`; never 3–7, which the apps do not take yet). From the kit whose
 `device` has vibration (1.11), that the vibration motor's functions it calls want `vibration` there; with `pins`, that it
 drives no pin a kit component owns itself (GPIO46, the motor: gpio_*, a bit mask, LEDC); and that it calls no block entry
-marked kitCheck (yaykit_haptic's main-firmware-only functions). Standard library only: it runs before ESP-IDF is installed too.
+marked kitCheck (yaykit_haptic's main-firmware-only functions). From 1.16, that the release build's flasher_args.json
+writes the complete package's five files at the kit's offsets (firmware/partitions/yaykit-v1.csv) and nothing else, as
+the platform packs it (1.14 and 1.15 built yaykit_audio's speech models in as a sixth). Standard library only: it runs
+before ESP-IDF is installed too.
 """
 import ast
 import fnmatch
@@ -28,6 +31,7 @@ import hashlib
 import json
 import math
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -119,6 +123,13 @@ UNPAIRED_API_LEVEL = 6
 # CONFIG_YK_REGIONS defaults on, and the mainland's store lists an app by its apiLevel (Tikpal's firmware-package.ts
 # regionLevelProblem checks the same when the release is packed).
 REGIONS_API_LEVEL = 7
+# An app's complete package (开发包 1.16): what the platform packs and the review holds flasher_args.json's flash_files
+# to, the five files the kit's build writes, each at its offset in the kit's firmware/partitions/yaykit-v1.csv and
+# nothing else. The partition table sits where the yaykit-v1 bootloader reads it; the font pack is the kit's.
+KIT_TABLE_AT = 0x8000
+KIT_FONTS = "devkit/firmware/components/yaykit_board/fonts/cjk/yaykit_fonts.bin"
+# An offset as the platform reads it (JavaScript's Number): 0x…, 0o…, 0b… or decimal digits.
+FLASH_OFFSET = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|[0-9]+")
 PRIVACY_DATA = ["voice", "text", "photos", "location", "usage", "files"]
 # The shared folders an app may read (device-api.ts folderKinds, Yay 0.1.19), each with what for in 60 characters.
 FOLDER_KINDS = ["music", "stories", "pictures", "documents"]
@@ -669,6 +680,102 @@ def check_pulldown_build(require, desc, build):
     for symbol in require["symbols"]:
         if symbol not in linked:
             bad(f"链接表里没有 {symbol}：系统下拉没接上。yk_app_start()、yk_app_ready() 照模板调，别换掉开发包的组件")
+
+
+def kit_layout(kit_dir):
+    """The kit's partitions, name → offset (firmware/partitions/yaykit-v1.csv); {} for a kit without it."""
+    try:
+        text = open(os.path.join(kit_dir, "firmware", "partitions", "yaykit-v1.csv"), encoding="utf-8").read()
+    except OSError:
+        return {}
+    out = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split("#", 1)[0].split(",")]
+        if len(parts) >= 4 and parts[3]:
+            try:
+                out[parts[0]] = int(parts[3], 0)
+            except ValueError:
+                pass
+    return out
+
+
+def flash_offset(text):
+    """An offset written in flasher_args.json's flash_files, or None when it is not a number (FLASH_OFFSET)."""
+    if not isinstance(text, str) or not FLASH_OFFSET.fullmatch(text):
+        return None
+    return int(text, 0) if text[1:2].isalpha() else int(text, 10)  # 010 is ten, as the platform reads it
+
+
+def flash_place(rel, desc):
+    """Where a path of flash_files is, from the build it was made in (project_description.json's build_dir): "build/…"
+    inside it, "project/…" inside the app (project_path), the path itself elsewhere."""
+    rel = str(rel)
+    built, project = desc.get("build_dir"), desc.get("project_path")
+    if not (isinstance(built, str) and posixpath.isabs(built)):
+        return posixpath.normpath(posixpath.join("build", rel))
+    there = posixpath.normpath(posixpath.join(built, rel))
+    for root, name in ((built, "build"), (project, "project")):
+        if isinstance(root, str) and posixpath.isabs(root):
+            root = posixpath.normpath(root)
+            if there.startswith(root + "/"):
+                return f"{name}/{there[len(root) + 1:]}"
+    return there
+
+
+def check_flash_files(flasher, desc, layout):
+    """flasher_args.json's flash_files against the app's complete package: the bootloader at 0x0, the partition table at
+    KIT_TABLE_AT, otadata, the app (app.file) in factory and the kit's font pack in fonts, each at its offset in the
+    kit's layout, naming the file the kit's build writes there, and nothing else. The platform packs nothing else and
+    returns a build that has more, less or one moved (the review's kit_flash_files): said here before it is submitted."""
+    app = flasher.get("app") if isinstance(flasher.get("app"), dict) else {}
+    image = app.get("file")
+    image = posixpath.normpath(posixpath.join("build", image)) if isinstance(image, str) else ""
+    if not image.startswith("build/"):
+        bad("flasher_args.json 没写编出来的应用镜像（app.file）：重新 ./kit build --release")
+        image = None
+    want = [(0x0, "bootloader", "build/bootloader/bootloader.bin"),
+            (KIT_TABLE_AT, "分区表", "build/partition_table/partition-table.bin"),
+            (layout["otadata"], "otadata", "build/ota_data_initial.bin"),
+            (layout["factory"], "应用镜像", image),
+            (layout["fonts"], "字体包", "project/" + KIT_FONTS)]
+    files = flasher.get("flash_files")
+    if not isinstance(files, dict):
+        bad("flasher_args.json 的 flash_files 不是「偏移 → 文件」：重新 ./kit build --release")
+        return
+    theirs = {}
+    for off, rel in files.items():
+        at = flash_offset(off)
+        if at is None:
+            bad(f"flasher_args.json 的偏移「{off}」不是数：重新 ./kit build --release，别手改它")
+            continue
+        theirs[at] = (str(rel), flash_place(rel, desc))
+    found = {place: (at, rel) for at, (rel, place) in theirs.items()}
+    wanted = {place: at for at, _what, place in want if place is not None}
+    for at, what, place in want:
+        got = theirs.get(at)
+        if got is not None and (place is None or got[1] == place):
+            continue
+        name = f"（{place.split('/', 1)[1]}）" if place else ""
+        lead, trail = (f" {what}", f"{what} ") if what.isascii() else (what, what)  # 放 otadata, otadata 应该在
+        if got is not None:
+            bad(f"flasher_args.json 在 {at:#x} 写的是 {got[0]}：整包在 {at:#x} 放{lead}{name}")
+        elif place in found:
+            bad(f"flasher_args.json 把 {found[place][1]} 写到了 {found[place][0]:#x}：{trail}应该在 {at:#x}")
+        else:
+            bad(f"flasher_args.json 在 {at:#x} 没写东西：整包在 {at:#x} 放{lead}{name}，重新 ./kit build --release")
+    five = "、".join(f"{at:#x} {what}" for at, what, _place in want)
+    partition = {off: name for name, off in layout.items()}
+    places = {at for at, _what, _place in want}
+    for at, (rel, place) in sorted(theirs.items()):
+        if at in places or (place in wanted and wanted[place] not in theirs):
+            continue  # one of the five's places, or one of the five moved: said above
+        where = f"{at:#x}（{partition[at]} 分区）" if at in partition else f"{at:#x} "
+        if "srmodels" in rel:
+            fix = ("这是 yaykit_audio 的语音模型，应用读系统 models 分区里的那份、不写它：别开 CONFIG_YK_AUDIO_FLASH_SRMODELS；"
+                   "开发包 1.14、1.15 编出来都带着它，./kit update 到 1.16 或以上，重新 ./kit build --release")
+        else:
+            fix = "往别的分区写东西的（CMakeLists.txt 里的 esptool_py_flash_to_partition 这类）删掉，重新 ./kit build --release"
+        bad(f"flasher_args.json 还往 {where}写 {rel}：应用的整包只能是开发包的五个文件（{five}），多一个交上去就被退回。{fix}")
 
 
 def c_code(text):
@@ -1293,6 +1400,15 @@ def main():
         if len(data) > SLOT_MAX:
             bad(f"镜像 {len(data)} 字节，超过 {SLOT_MAX}（3.5 MB）")
         notes.append(f"镜像 {desc['app_bin']}：{len(data)} 字节，SHA-256 {hashlib.sha256(data).hexdigest()}")
+        # The complete package (开发包 1.16), on every kit that has its layout: the review's kit_flash_files, said here.
+        layout = kit_layout(kit_dir)
+        if all(name in layout for name in ("otadata", "factory", "fonts")):
+            try:
+                flasher = json.load(open(os.path.join(build, "flasher_args.json"), encoding="utf-8"))
+            except (OSError, ValueError):
+                bad("构建里没有读得了的 flasher_args.json：重新 ./kit build --release")
+            else:
+                check_flash_files(flasher if isinstance(flasher, dict) else {}, desc, layout)
         if require:
             check_pulldown_build(require, desc, build)
 

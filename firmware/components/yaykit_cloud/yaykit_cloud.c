@@ -363,14 +363,20 @@ bool yk_cloud_setting(const char *key, char *out, size_t size) {
  * One call with the app's token, tried again once with a new token when it expired. ESP_OK for a 2xx answer;
  * `res` holds the body either way (yk_http_free), and `*code` the refusal as the API names it.
  */
-static esp_err_t call(esp_http_client_method_t method, const char *path, const char *content_type, const uint8_t *body,
-                      size_t len, int timeout_ms, yk_http_response_t *res, const char **code) {
+/** On `kept`'s connection when it holds one (yk_http_send_kept), else on a new one (yk_http_send_max; body_max 0: 32 KB). */
+static esp_err_t call_on(yk_http_kept_t *kept, esp_http_client_method_t method, const char *path,
+                         const char *content_type, const uint8_t *body, size_t len, int timeout_ms, size_t body_max,
+                         yk_http_response_t *res, const char **code) {
     memset(res, 0, sizeof(*res));
     for (int attempt = 0; attempt < 2; attempt++) {
         char token[512];
         if (yk_account_token(token, sizeof(token), code) != ESP_OK) return ESP_FAIL;
         if (yk_http_prepare(code) != ESP_OK) return ESP_FAIL;
-        if (yk_http_send(method, path, token, content_type, body, len, timeout_ms, res) != ESP_OK) {
+        const esp_err_t sent = kept ? yk_http_send_kept(kept, method, path, token, content_type, body, len, timeout_ms,
+                                                        body_max, res)
+                                    : yk_http_send_max(method, path, token, content_type, body, len, timeout_ms, body_max,
+                                                       res);
+        if (sent != ESP_OK) {
             *code = "NETWORK";
             return ESP_FAIL;
         }
@@ -382,6 +388,10 @@ static esp_err_t call(esp_http_client_method_t method, const char *path, const c
     }
     return ESP_FAIL;
 }
+static esp_err_t call(esp_http_client_method_t method, const char *path, const char *content_type, const uint8_t *body,
+                      size_t len, int timeout_ms, yk_http_response_t *res, const char **code) {
+    return call_on(NULL, method, path, content_type, body, len, timeout_ms, 0, res, code);
+}
 static esp_err_t call_json(esp_http_client_method_t method, const char *path, const char *json, int timeout_ms,
                            yk_http_response_t *res, const char **code) {
     return call(method, path, json ? "application/json" : NULL, (const uint8_t *)json, json ? strlen(json) : 0,
@@ -392,6 +402,8 @@ static esp_err_t call_json(esp_http_client_method_t method, const char *path, co
 // yk_cloud_file_transcribe()'s refusal held for want of (yk_cloud_asr_consent, yk_cloud_file_register_consent,
 // yk_cloud_file_complete_consent, yk_cloud_file_transcribe_consent), NONE none. Each call sets its own, nothing else does.
 static yk_cloud_consent_t s_asr_consent, s_register_consent, s_complete_consent, s_transcribe_consent;
+// yk_cloud_asr_warm's connection, made while the user still speaks, for the next yk_cloud_asr()
+static yk_http_kept_t s_asr_kept;
 
 /** What call()'s answer said it was held for want of: only an HTTP 403's body (consent.ts VOICE_CONSENT_GATES.device and
  *  .upload, read by yk_api_error_consent), NONE for a success, no answer, any other status. Never the code: that is as
@@ -405,10 +417,11 @@ esp_err_t yk_cloud_asr(const uint8_t *audio, size_t len, yk_cloud_format_t forma
     char path[64], lang[16];
     snprintf(path, sizeof(path), "/device/v1/asr%s%s", language ? "?language=" : "",
              language && yk_api_escape(language, lang, sizeof(lang)) ? lang : "");
+    if (yk_voice_consent_recheck_due()) yk_cloud_asr_cool();  // its token: no TLS beside (as 问字's)
     if (voice_held("asr", code, &s_asr_consent)) return ESP_FAIL;
     yk_http_response_t res;
-    esp_err_t err = call(HTTP_METHOD_POST, path, format == YK_CLOUD_OGG_OPUS ? "audio/ogg" : "audio/wav", audio, len,
-                         30000, &res, code);
+    esp_err_t err = call_on(&s_asr_kept, HTTP_METHOD_POST, path,
+                            format == YK_CLOUD_OGG_OPUS ? "audio/ogg" : "audio/wav", audio, len, 30000, 0, &res, code);
     s_asr_consent = refused_for(err, &res);  // why, beside the code: never instead
     if (err == ESP_OK && !yk_api_asr(res.body, out)) {
         *code = "SERVER";
@@ -419,6 +432,28 @@ esp_err_t yk_cloud_asr(const uint8_t *audio, size_t len, yk_cloud_format_t forma
 }
 
 yk_cloud_consent_t yk_cloud_asr_consent(void) { return s_asr_consent; }
+
+esp_err_t yk_cloud_asr_warm(yk_cloud_me_t *out, const char **code) {
+    yk_cloud_asr_cool();
+    memset(out, 0, sizeof(*out));
+    char token[512];
+    // 语音同意 as 问字's warm: a fresh token now, at the press, before this connection is made
+    if (yk_voice_consent_recheck_due()) yk_voice_consent_held();
+    if (yk_account_token(token, sizeof(token), code) != ESP_OK) return ESP_FAIL;
+    if (yk_http_prepare(code) != ESP_OK) return ESP_FAIL;
+    const int64_t start = now_ms();
+    yk_http_response_t res;
+    (void)yk_http_kept_warm(&s_asr_kept, "/device/v1/me", token, &res);
+    if (res.status == 200) take_me(res.body, out, true);
+    else *code = res.status ? yk_http_error_code(&res) : "NETWORK";
+    if (res.status) handle_refusal(res.status, *code);
+    yk_http_free(&res);
+    printf("YK_CLOUD asr warm ms=%lld status=%d kept=%d\n", (long long)(now_ms() - start), res.status,
+           s_asr_kept.client != NULL);
+    return res.status == 200 ? ESP_OK : ESP_FAIL;
+}
+
+void yk_cloud_asr_cool(void) { yk_http_kept_drop(&s_asr_kept); }
 
 /** A streaming POST with the app's token, tried again once when the token expired. */
 static esp_err_t stream_call(const char *path, const char *content_type, const uint8_t *body, size_t len, stream_t *s,

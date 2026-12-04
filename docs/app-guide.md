@@ -323,7 +323,8 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 - 画伙伴（1.10 起）：用户选的不是 Pip 时，第一次画 `yk_yay` 读进它的图包，约 63 万字节 PSRAM，不占内部 RAM，这次运行一直留着；画 Pip、不画伙伴的应用一点不占。用 `yk_yay_buddy()` 指定别的伙伴时（比如图鉴），每读到一个伙伴的图包就各多留一份；伙伴区只存当前伙伴和上一个，所以最多两份，约 127 万字节 PSRAM。
 - 用卡（1.10 起）：挂着约 760 字节内部 RAM，读写时再多约 4.9 KB（内部 RAM 紧时 1.3 KB）；FatFs 的缓冲在 PSRAM（`CONFIG_FATFS_ALLOC_PREFER_EXTRAM=y`）。不用时卸下，就不占。
 - 用网络、TLS 的应用，`sdkconfig.defaults` 照主固件省内部 RAM：
-  - `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`、`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`（TLS 和 Wi-Fi 缓冲进 PSRAM）；
+  - `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（TLS 缓冲进 PSRAM）；
+  - Wi-Fi 和 lwIP 的缓冲进 PSRAM（`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`）、TCP 发送缓冲 32 KB（`CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768`），开发包的 `config/app.defaults` 已经设好，应用不用再写、也改不掉。默认的 5,760 字节传一段录音到海外只有约 5–12 KB/s，32 KB 时约 25–45 KB/s；传大于 16 KB 的东西时串口会打一行 `YK_HTTP up`（连上、写完、等到回答各花多少毫秒）；
   - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096`（4 KB 以下才放内部 RAM）；
   - 用蓝牙的：`CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y`。
 - 用 Wi-Fi 的应用开 `CONFIG_LWIP_DHCP_RESTORE_LAST_IP=y`，切换回来直接要上次的地址；`kit new` 新建的已经开了。
@@ -339,6 +340,16 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 ### 更新记录
 
 只记组件（`firmware/`）的变化和换版本要做的事；别的文档和工具的改动看开发包仓库的提交。
+
+**1.16**（接口级别还是 7。组件只改了 `yaykit_cloud`、`yaykit_audio` 两个，别的跟 1.13–1.15 一样，是 Tikpal 主固件 0.3.1 那版）：
+
+- **传录音、文件、问字快了**：开发包的 `config/app.defaults` 加了 `CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768`（TCP 发送缓冲 32 KB），和 `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`（Wi-Fi、lwIP 的缓冲进 PSRAM，不占内部 RAM）。以前 5,760 字节，传到海外的设备服务只有约 5.5 KB/s（12-03 有个应用 8 秒的话传了 45 秒）。换过来要删掉 `build-release/sdkconfig`（`build/sdkconfig` 也一样）再 `./kit build --release`，旧的 sdkconfig 里还是 5,760。自己在 `sdkconfig.defaults` 里写过这两行的，留着也行。传 16 KB 以上时串口多打一行 `YK_HTTP up`（连上、传完、等回话各用了多久），看慢在哪一段。
+- **识别可以先连好**：新加 `yk_cloud_asr_warm()`、`yk_cloud_asr_cool()`（`yaykit_cloud.h`）。用户按下开始说话时调 `warm`，趁他还在说，先把令牌、连接和加密握手做掉；松手后的 `yk_cloud_asr()` 就在这条连接上传，省约 3 秒。不用了一定调 `cool`；开蓝牙之前也要先调 `cool`。怎么用见[设备接口](device-api.md)「识别快一点」。不调的应用照旧。
+- **用了 `yaykit_audio` 的应用能只交程序了**：1.14、1.15 编的时候，`yaykit_audio` 把语音模型 `srmodels/srmodels.bin` 也写进 `flasher_args.json`（0x1a00000，`models` 分区），整包多出第六个文件，交上去被退回。1.16 起只有 Tikpal 主固件写这个分区（`yaykit_audio` 的 `CONFIG_YK_AUDIO_FLASH_SRMODELS`，默认关，应用别开），应用照旧读系统的模型，代码不用改；换过来重新 `./kit build --release`。`./kit check` 也照平台的规矩核整包：正好是开发包的五个文件、各在 `yaykit-v1.csv` 的位置上，多一个、少一个、挪了位置都当场说。
+
+**1.15**（12-02；接口级别还是 7，组件没变，只换了电脑上的工具）：
+
+- **`./kit info`、`install`、`logs`、`snap`、`heap` 又能连真机了**：1.13、1.14 里的 `yay_dev.py` 一跑就报 `No module named 'batt_log'`，因为导出时漏了 `batt_log.py`。连设备的命令都起不来；编译、`./kit check`、交审不受影响。1.15 带上了这个文件，`yay_dev.py`、`install_usb.py` 也加了 `--help`。`./kit update` 换上就好，不用重编。
 
 **1.14**（接口级别还是 7，组件没变）：
 

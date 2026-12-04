@@ -2,3 +2,9 @@
 # sdkconfig.defaults, so the partition table is the kit's yaykit-v1 one.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="devkit/firmware/partitions/yaykit-v1.csv"
 CONFIG_PARTITION_TABLE_FILENAME="devkit/firmware/partitions/yaykit-v1.csv"
+# Uploads (a recording to yk_cloud_asr, a file, 问字): IDF's 5,760-byte TCP send buffer took one 4 KB TLS write about
+# every two round trips to the device service abroad, ~5.5 KB/s (an app on 12-03: 45 s for 8 s of speech). 32 KB
+# in flight, as Homework Buddy has had since 0.2.0; with lwIP's and Wi-Fi's buffers in PSRAM, so that it does not come
+# out of internal RAM (app guide: apps on Wi-Fi had this line already; now the kit's, for every app).
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

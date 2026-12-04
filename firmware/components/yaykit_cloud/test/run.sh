@@ -132,6 +132,11 @@ PY
   cc -std=c11 -Wall -Wextra -Werror -O1 -DCONFIG_YK_CLOUD_HTTP_BUFFER_MIN=4100 -I stub -I ../include -I .. -I "$CJSON" \
     -o "$OUT/test_http" test_http.c ../yk_http.c ../yk_region.c "$CJSON/cJSON.c"
   "$OUT/test_http"
+  # ... with TLS's buffers in PSRAM (CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC, the app guide's): yk_cloud_asr_warm's connection
+  # kept for the upload (开发包 1.16)
+  cc -std=c11 -Wall -Wextra -Werror -O1 -DCONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=1 -I stub -I ../include -I .. -I "$CJSON" \
+    -o "$OUT/test_http" test_http.c ../yk_http.c ../yk_region.c "$CJSON/cJSON.c"
+  "$OUT/test_http"
   rm -rf "$OUT"
   # The device's region (两套部署) and its two addresses, yk_cloud_origin() and yaykit_session's yk_session_url():
   # yk_region.c itself, on test/stub, with the Kconfig's origin. CONFIG_YK_REGIONS off by name (=0; every firmware before

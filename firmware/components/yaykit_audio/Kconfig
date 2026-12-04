@@ -1,0 +1,12 @@
+menu "Yaykit audio"
+
+config YK_AUDIO_FLASH_SRMODELS
+    bool "Pack the speech models and flash them to the models partition (Yay)"
+    default n
+    help
+        Packs the ESP-SR models sdkconfig selects into srmodels.bin and adds it to flasher_args.json for the
+        `models` partition. Only the firmware that owns that partition turns it on: Yay, and the full USB installs
+        that have a layout of their own. An app on yaykit-v1 reads the system's models at run time and never
+        writes them; its complete package is the kit's five files (kit 1.16: 1.14 and 1.15 packed a sixth).
+
+endmenu

@@ -27,7 +27,7 @@ if (yk_cloud_me(&me, &code) == ESP_OK && yk_cloud_has("asr")) {   // 开始时�
 
 | 能力 | 组件里怎么调 | 说明 |
 |---|---|---|
-| `asr` 语音识别 | `yk_cloud_asr()` | 一段 WAV（16 kHz 单声道，`yk_audio_rec_*` 录）或 Ogg Opus，回文字 |
+| `asr` 语音识别 | `yk_cloud_asr()` | 一段 WAV（16 kHz 单声道，`yk_audio_rec_*` 录）或 Ogg Opus，回文字；按下时先调 `yk_cloud_asr_warm()`，见下 |
 | `tts` 语音合成 | `yk_cloud_tts()` | 回 Opus 包，直接交给 `yk_speak_opus()` 放 |
 | `llm.fast` / `llm.smart` 对话 | `yk_cloud_chat()` | 用**模板名加变量**（提示词和模型在服务端，换了不用重刷固件）；简单试验也可以直接给消息 |
 | 场景接口 | `yk_cloud_scene()` | 一个应用专用的一条（比如「拍照查字」），跟我们一起定 |
@@ -44,3 +44,8 @@ if (yk_cloud_me(&me, &code) == ESP_OK && yk_cloud_has("asr")) {   // 开始时�
 - **错误码原样给出**（`CREDITS_EXHAUSTED`、`NETWORK`、`OPERATION_NOT_ALLOWED`……），界面上换成人话，不显示错误码。
 - **断网**：组件返回 `NETWORK`；`yk_notice_net()` 先显示「正在连」，久了提示「回 Tikpal 设置网络」。
 - **一台 Tikpal Voice 同时只有一个语音请求**；对话、安装、配对不同时进行（内部 RAM 不够）。
+- **识别快一点**（开发包 1.16 起）：用户按下开始说话时，调一次 `yk_cloud_asr_warm()`，趁用户还在说，先把令牌、连接和加密握手做掉（约 3 秒，看网络）。松手后的 `yk_cloud_asr()` 就在这条连接上传，串口打 `YK_HTTP up … conn=reused`。
+  - **在哪里调**：它要等约 3 秒，在做识别的那个任务或另一个任务里调（作业伙伴是在查字任务里调的），不在侧键回调或界面线程里调。先开始录音，别等它返回。`yk_cloud_asr_warm()` 和 `yk_cloud_asr()` 可以在不同任务里调，但不能同时调。
+  - **不用了一定调 `yk_cloud_asr_cool()`**：录得太短、没声音、用户不要这段了，都调它关掉，什么也不发。连接没有定时器，要等 `yk_cloud_asr_cool()`、下一次 `yk_cloud_asr()` 或下一次 `yk_cloud_asr_warm()` 才关，这期间一直占着约 7.2 KB 内部 RAM。30 秒只是能复用的时间：超过 30 秒、蓝牙开着、或者连接被对方关了，`yk_cloud_asr()` 就换一条新连接。`yk_cloud_asr_warm()` 还没返回时调 `yk_cloud_asr_cool()` 关不掉；等它返回以后，要是用户已经不要这段了，再调一次 `yk_cloud_asr_cool()`。
+  - **开蓝牙之前先调 `yk_cloud_asr_cool()`**：蓝牙和留着的加密连接一起放不进内部 RAM。
+  - 要 `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（见[应用指南](app-guide.md)第 8 节），不然它只读一次 `/me`，不留连接。识别完连接照旧关掉。

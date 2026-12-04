@@ -70,6 +70,20 @@ bool yk_cloud_setting(const char *key, char *out, size_t size);
 /** POST /device/v1/asr: WAV or Ogg Opus within the app's asr limits; `language` NULL for the app's first. */
 esp_err_t yk_cloud_asr(const uint8_t *audio, size_t len, yk_cloud_format_t format, const char *language,
                        yk_cloud_asr_t *out, const char **code);
+/** Recognition sooner (开发包 1.16): at the press, while the user still speaks, the token, TCP and TLS of the next
+ *  yk_cloud_asr()'s connection (~3 s, by the network), with a GET /device/v1/me (it fills *out as yk_cloud_me() does).
+ *  It waits that long: call it from the task that recognizes, or another, never the key's callback or the UI's thread;
+ *  start the recording first, do not wait for it. yk_cloud_asr() then sends on it (prints YK_HTTP up conn=reused), and
+ *  on a new one when it is older than 30 s, Bluetooth is on, or it closed meanwhile; it is closed after the answer, as
+ *  before. No timer closes it: until yk_cloud_asr_cool(), the next yk_cloud_asr() or the next warm it holds ~7.2 KB of
+ *  internal RAM (12-03), so a recording not sent is always cooled. Only with TLS's buffers in PSRAM
+ *  (CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y, the app guide's: else the /me is all it does). One at a time; call it and
+ *  yk_cloud_asr() never at once (they may come from different tasks). An app that never calls it is as before. */
+esp_err_t yk_cloud_asr_warm(yk_cloud_me_t *out, const char **code);
+/** Closes the connection yk_cloud_asr_warm() made, sending nothing (a recording too short, silent, or let go of). Also
+ *  before starting Bluetooth while one may be kept. Nothing when there is none: while a warm has not returned yet there
+ *  is none to close, so a recording let go of during it is cooled again once the warm returns. */
+void yk_cloud_asr_cool(void);
 /** 两套部署 · 语音单独同意 (开发包 1.13): why the last yk_cloud_asr() was refused, read from the answer's body
  *  (yk_api_error_consent). YK_CLOUD_CONSENT_VOICE only when it was HTTP 403 {"error":"OPERATION_NOT_ALLOWED",
  *  "consent":"voice"}: on a side that asks voice consent (mainland China, consent.ts VOICE_CONSENT_GATES.device) the

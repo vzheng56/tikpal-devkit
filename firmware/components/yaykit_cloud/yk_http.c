@@ -1,5 +1,6 @@
 #include "yk_http.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -7,13 +8,12 @@
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "lwip/sockets.h"
 #include "sdkconfig.h"
 #include "yaykit_cloud.h"
 #include "yaykit_link.h"
 #include "yaykit_wifi.h"
-
-// A file registration lists up to 16 signed part URLs (~700 bytes each).
-#define BODY_MAX (32 * 1024)
 
 static const char *TAG = "yk_http";
 static const char *app_slug = "", *app_version = "";
@@ -81,15 +81,88 @@ esp_http_client_handle_t yk_http_client(const char *path, esp_http_client_method
     return client;
 }
 
-void yk_http_read_body(esp_http_client_handle_t client, yk_http_response_t *out) {
-    char *buf = heap_caps_malloc(BODY_MAX + 1, MALLOC_CAP_SPIRAM);
+/** The body read (up to `max` bytes) and the request, shared by the functions below and inlined into each: every one
+ *  of them keeps its own frame as before, none calls another (yk_http_send_max came in 0.3.4; no path got deeper). */
+static inline __attribute__((always_inline)) void http_read_body(esp_http_client_handle_t client,
+                                                                 yk_http_response_t *out, size_t max) {
+    char *buf = heap_caps_malloc(max + 1, MALLOC_CAP_SPIRAM);
     if (!buf) return;
     size_t len = 0;
     int n;
-    while (len < BODY_MAX && (n = esp_http_client_read(client, buf + len, BODY_MAX - len)) > 0) len += n;
+    while (len < max && (n = esp_http_client_read(client, buf + len, max - len)) > 0) len += n;
     buf[len] = 0;
     out->body = buf;
     out->len = len;
+}
+
+void yk_http_read_body_max(esp_http_client_handle_t client, yk_http_response_t *out, size_t body_max) {
+    http_read_body(client, out, body_max ? body_max : YK_HTTP_BODY_MAX);
+}
+
+void yk_http_read_body(esp_http_client_handle_t client, yk_http_response_t *out) {
+    http_read_body(client, out, YK_HTTP_BODY_MAX);
+}
+
+/** A body this long and longer is an upload (a recording, a file): its connect, write and wait for the answer are timed
+ *  and printed (YK_HTTP up), as 问字's are (YK_CLOUD hanzi). An app on 12-03 took 45 s for 8 s of speech, 43 of them
+ *  before the device service had the body: this line says which of the three it was. */
+#define YK_HTTP_UP_TIMED 16384
+
+/** How much of `path` a log line names: /device/v1/<kind> only. What follows (a data key, a query) is the app's and may
+ *  hold what a user wrote (F-03). */
+int yk_http_path_kind_len(const char *path) {
+    int slashes = 0, n = 0;
+    for (; path[n] && path[n] != '?'; n++)
+        if (path[n] == '/' && ++slashes == 4) break;
+    return n;
+}
+
+/** One request on `client` (new, or kept: its line and headers already set), which stays open for the caller.
+ *  *how_far: how much of the body went out. Inlined into each caller (their frames as before, see http_read_body). */
+static inline __attribute__((always_inline)) esp_err_t send_on(esp_http_client_handle_t client, const char *path,
+                                                               bool reused, const uint8_t *body, size_t body_len,
+                                                               size_t body_max, yk_http_response_t *out,
+                                                               yk_http_sent_t *how_far) {
+    memset(out, 0, sizeof(*out));
+    *how_far = YK_HTTP_SENT_NONE;
+    const int64_t start = esp_timer_get_time();
+    esp_err_t err = esp_http_client_open(client, (int)body_len);
+    const int64_t open = esp_timer_get_time();
+    for (size_t sent = 0; err == ESP_OK && sent < body_len;) {
+        int n = esp_http_client_write(client, (const char *)body + sent, (int)(body_len - sent > 4096 ? 4096 : body_len - sent));
+        if (n <= 0) err = ESP_FAIL;
+        else sent += (size_t)n, *how_far = sent < body_len ? YK_HTTP_SENT_PART : YK_HTTP_SENT_ALL;
+    }
+    if (err == ESP_OK && !body_len) *how_far = YK_HTTP_SENT_ALL;
+    const int64_t written = esp_timer_get_time();
+    if (err == ESP_OK && esp_http_client_fetch_headers(client) < 0) err = ESP_FAIL;
+    const int64_t head = esp_timer_get_time();
+    const int kind = yk_http_path_kind_len(path);
+    if (err == ESP_OK) {
+        out->status = esp_http_client_get_status_code(client);
+        http_read_body(client, out, body_max);
+    } else {
+        ESP_LOGW(TAG, "%.*s failed: %s", kind, path, esp_err_to_name(err));
+    }
+    if (body_len >= YK_HTTP_UP_TIMED)
+        printf("YK_HTTP up path=%.*s conn=%s bytes=%u connect_ms=%lld upload_ms=%lld headers_ms=%lld status=%d\n", kind,
+               path, reused ? "reused" : "new", (unsigned)body_len, (long long)(open - start) / 1000,
+               (long long)(written - open) / 1000, (long long)(head - written) / 1000, out->status);
+    return err;
+}
+
+static inline __attribute__((always_inline)) esp_err_t http_send(esp_http_client_method_t method, const char *path,
+                                                                 const char *bearer, const char *content_type,
+                                                                 const uint8_t *body, size_t body_len, int timeout_ms,
+                                                                 size_t body_max, yk_http_response_t *out) {
+    memset(out, 0, sizeof(*out));
+    esp_http_client_handle_t client = yk_http_client(path, method, bearer, content_type, timeout_ms);
+    if (!client) return ESP_ERR_NO_MEM;
+    yk_http_sent_t how_far;
+    const esp_err_t err = send_on(client, path, false, body, body_len, body_max, out, &how_far);
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return err == ESP_OK ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t yk_http_json(esp_http_client_method_t method, const char *path, const char *bearer, const char *json,
@@ -100,25 +173,120 @@ esp_err_t yk_http_json(esp_http_client_method_t method, const char *path, const 
 
 esp_err_t yk_http_send(esp_http_client_method_t method, const char *path, const char *bearer, const char *content_type,
                        const uint8_t *body, size_t body_len, int timeout_ms, yk_http_response_t *out) {
-    memset(out, 0, sizeof(*out));
-    esp_http_client_handle_t client = yk_http_client(path, method, bearer, content_type, timeout_ms);
-    if (!client) return ESP_ERR_NO_MEM;
-    esp_err_t err = esp_http_client_open(client, (int)body_len);
-    for (size_t sent = 0; err == ESP_OK && sent < body_len;) {
-        int n = esp_http_client_write(client, (const char *)body + sent, (int)(body_len - sent > 4096 ? 4096 : body_len - sent));
-        if (n <= 0) err = ESP_FAIL;
-        else sent += (size_t)n;
-    }
-    if (err == ESP_OK && esp_http_client_fetch_headers(client) < 0) err = ESP_FAIL;
-    if (err == ESP_OK) {
-        out->status = esp_http_client_get_status_code(client);
-        yk_http_read_body(client, out);
-    } else {
-        ESP_LOGW(TAG, "%s failed: %s", path, esp_err_to_name(err));
-    }
+    return http_send(method, path, bearer, content_type, body, body_len, timeout_ms, YK_HTTP_BODY_MAX, out);
+}
+
+esp_err_t yk_http_send_max(esp_http_client_method_t method, const char *path, const char *bearer,
+                           const char *content_type, const uint8_t *body, size_t body_len, int timeout_ms,
+                           size_t body_max, yk_http_response_t *out) {
+    return http_send(method, path, bearer, content_type, body, body_len, timeout_ms,
+                body_max ? body_max : YK_HTTP_BODY_MAX, out);
+}
+
+// ---- A connection made ahead and kept for the next request (yk_cloud_asr_warm) ----
+
+static int64_t ms_now(void) { return esp_timer_get_time() / 1000; }
+
+static void drop(esp_http_client_handle_t client) {
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
+}
+
+void yk_http_kept_drop(yk_http_kept_t *kept) {
+    esp_http_client_handle_t client = __atomic_exchange_n(&kept->client, NULL, __ATOMIC_ACQ_REL);
+    if (client) drop(client);
+}
+
+/** `kept`'s connection for this request, or NULL: none, idle longer than YK_HTTP_KEEP_MS, Bluetooth on meanwhile (the two
+ *  do not fit in internal RAM, yk_http_prepare), or readable while idle (a close or an alert: never sent on). The caller
+ *  owns it then. */
+static __attribute__((noinline)) esp_http_client_handle_t take(yk_http_kept_t *kept) {
+    esp_http_client_handle_t client = __atomic_exchange_n(&kept->client, NULL, __ATOMIC_ACQ_REL);
+    if (!client) return NULL;
+    bool alive = ms_now() - kept->since_ms < YK_HTTP_KEEP_MS && !yk_link_ble_active();
+    const int fd = esp_http_client_get_socket(client);
+    if (alive && fd >= 0) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(fd, &readable);
+        struct timeval now = {0};
+        alive = select(fd + 1, &readable, NULL, NULL, &now) == 0;
+    }
+    if (!alive || fd < 0) {
+        drop(client);
+        return NULL;
+    }
+    return client;
+}
+
+esp_err_t yk_http_kept_warm(yk_http_kept_t *kept, const char *path, const char *bearer, yk_http_response_t *out) {
+    yk_http_kept_drop(kept);
+    esp_http_client_handle_t client = yk_http_client(path, HTTP_METHOD_GET, bearer, NULL, 15000);
+    if (!client) {
+        memset(out, 0, sizeof(*out));
+        return ESP_ERR_NO_MEM;
+    }
+    yk_http_sent_t how_far;
+    const esp_err_t err = send_on(client, path, false, NULL, 0, YK_HTTP_BODY_MAX, out, &how_far);
+#if CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
+    // Kept only when the answer was read to its end and the server did not ask to close (Connection: close); and only
+    // with TLS's buffers in PSRAM: else its ~20 KB of internal RAM would stay taken through the recording.
+    if (err == ESP_OK && esp_http_client_is_complete_data_received(client) &&
+        esp_http_client_is_persistent_connection(client)) {
+        kept->since_ms = ms_now();
+        esp_http_client_handle_t before = __atomic_exchange_n(&kept->client, client, __ATOMIC_ACQ_REL);
+        if (before) drop(before);  // another warm's, at the same time: one kept
+        return ESP_OK;
+    }
+#endif
+    drop(client);
     return err == ESP_OK ? ESP_OK : ESP_FAIL;
+}
+
+/** The same connection: this request's line and headers, the token as it is now. Its own frame (the two buffers), gone
+ *  before the request: the upload's TLS runs on no more stack than a new connection's did. */
+static __attribute__((noinline)) void reuse(esp_http_client_handle_t client, esp_http_client_method_t method,
+                                            const char *path, const char *bearer, const char *content_type,
+                                            int timeout_ms) {
+    char url[512], auth[640];
+    snprintf(url, sizeof(url), "%s%s", yk_cloud_origin(), path);
+    esp_http_client_set_url(client, url);
+    esp_http_client_set_method(client, method);
+    esp_http_client_set_timeout_ms(client, timeout_ms);
+    if (content_type) esp_http_client_set_header(client, "Content-Type", content_type);
+    if (bearer) {
+        snprintf(auth, sizeof(auth), "Bearer %s", bearer);
+        esp_http_client_set_header(client, "Authorization", auth);
+    }
+}
+
+esp_err_t yk_http_send_kept(yk_http_kept_t *kept, esp_http_client_method_t method, const char *path,
+                            const char *bearer, const char *content_type, const uint8_t *body, size_t body_len,
+                            int timeout_ms, size_t body_max, yk_http_response_t *out) {
+    if (!body_max) body_max = YK_HTTP_BODY_MAX;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        esp_http_client_handle_t client = attempt ? NULL : take(kept);
+        const bool reused = client != NULL;
+        if (reused) {
+            reuse(client, method, path, bearer, content_type, timeout_ms);
+        } else {
+            client = yk_http_client(path, method, bearer, content_type, timeout_ms);
+            if (!client) {
+                memset(out, 0, sizeof(*out));
+                return ESP_ERR_NO_MEM;
+            }
+        }
+        yk_http_sent_t how_far;
+        const esp_err_t err = send_on(client, path, reused, body, body_len, body_max, out, &how_far);
+        drop(client);  // never kept after: Bluetooth may come back right after a recognition (an app, 12-03)
+        if (err == ESP_OK) return ESP_OK;
+        // The kept connection was gone before the body was all out: all of it again, once, on a new one. Never after it
+        // was (the service may have it, and a recognition is paid for), never a new one's (yk_send_again).
+        if (!reused || how_far == YK_HTTP_SENT_ALL) return ESP_FAIL;
+        ESP_LOGW(TAG, "kept connection closed (sent %d): again on a new one", (int)how_far);
+        yk_http_free(out);
+    }
+    return ESP_FAIL;
 }
 
 void yk_http_free(yk_http_response_t *response) {

@@ -109,6 +109,31 @@ esp_err_t yk_http_send(esp_http_client_method_t method, const char *path, const 
     (void)content_type, (void)body, (void)body_len, (void)timeout_ms;
     return yk_http_json(method, path, bearer, NULL, out);  // the same replies (the device API's other calls, the library's)
 }
+esp_err_t yk_http_send_max(esp_http_client_method_t method, const char *path, const char *bearer,
+                           const char *content_type, const uint8_t *body, size_t body_len, int timeout_ms,
+                           size_t body_max, yk_http_response_t *out) {
+    (void)body_max;  // yaykit_cloud's calls go through call_on (yk_http_send_max) since #3500
+    return yk_http_send(method, path, bearer, content_type, body, body_len, timeout_ms, out);
+}
+// yk_cloud_asr's kept connection (yk_http_send_kept and its warm): the same replies as yk_http_send_max's; what the
+// connection does is test_http.c's
+static int s_kept_warms, s_kept_drops, s_kept_sends;
+esp_err_t yk_http_send_kept(yk_http_kept_t *kept, esp_http_client_method_t method, const char *path, const char *bearer,
+                            const char *content_type, const uint8_t *body, size_t body_len, int timeout_ms,
+                            size_t body_max, yk_http_response_t *out) {
+    (void)kept;
+    s_kept_sends++;
+    return yk_http_send_max(method, path, bearer, content_type, body, body_len, timeout_ms, body_max, out);
+}
+esp_err_t yk_http_kept_warm(yk_http_kept_t *kept, const char *path, const char *bearer, yk_http_response_t *out) {
+    (void)kept;
+    s_kept_warms++;
+    return yk_http_json(HTTP_METHOD_GET, path, bearer, NULL, out);
+}
+void yk_http_kept_drop(yk_http_kept_t *kept) {
+    (void)kept;
+    s_kept_drops++;
+}
 esp_err_t yk_http_on_event(esp_http_client_event_t *event) {
     (void)event;
     return ESP_OK;
@@ -503,7 +528,12 @@ static esp_err_t heard(heard_t which, int status, const char *body, int then_sta
     *code = NULL;
     esp_err_t err;
     switch (which) {
-    case ASR: err = yk_cloud_asr(wav, sizeof(wav), YK_CLOUD_WAV, "zh", &asr, code); break;
+    case ASR: {
+        const int sends = s_kept_sends;
+        err = yk_cloud_asr(wav, sizeof(wav), YK_CLOUD_WAV, "zh", &asr, code);
+        if (s_replies_used) CHECK(s_kept_sends > sends);  // sent: on the kept connection's path (yk_http_send_kept)
+        break;
+    }
     case REGISTER: err = yk_cloud_file_register(&recording, &file, code); break;
     case COMPLETE: err = yk_cloud_file_complete("f1", s_no_out ? NULL : &file, code); break;
     default: err = yk_cloud_file_transcribe("f1", "zh", s_no_out ? NULL : &file, code); break;
@@ -725,6 +755,16 @@ static void held_back(void) {
     (void)yk_cloud_hanzi_warm(&me, &code);
     CHECK(g_voice_asks == asks + 1);
     yk_cloud_hanzi_cool();
+    // 识别's warm-up (开发包 1.16) the same: asked again before its connection is made, /me read into *out
+    asks = g_voice_asks;
+    int warms = s_kept_warms, drops = s_kept_drops;
+    reset();
+    reply(200, ME);
+    CHECK(yk_cloud_asr_warm(&me, &code) == ESP_OK && me.remaining == 120);
+    CHECK(g_voice_asks == asks + 1 && s_kept_warms == warms + 1 && s_kept_drops == drops + 1);
+    CHECK(!strcmp(s_path, "/device/v1/me"));
+    yk_cloud_asr_cool();
+    CHECK(s_kept_drops == drops + 2);
     g_voice = YK_VOICE_CONSENT_UNTOLD;
 }
 
