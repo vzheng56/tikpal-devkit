@@ -15,6 +15,9 @@
 #include "cJSON.h"
 #include "esp_err.h"
 #include "yk_cloud_types.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"  // host tests say theirs with -D
+#endif
 
 /** One server-sent event of a streaming call: "heard", "answer", "done" or "error", with its parsed JSON. */
 typedef void (*yk_cloud_event_fn)(const char *event, const cJSON *data, void *ctx);
@@ -24,6 +27,7 @@ typedef void (*yk_cloud_event_fn)(const char *event, const cJSON *data, void *ct
  *  development build with them on may have a test deployment stand in for a row (yaykit_cloud's yk_region_test.h,
  *  Yay's `region set`): then that row's is its origin. */
 const char *yk_cloud_origin(void);
+
 
 /** GET /device/v1/me: credits and owner. The owner's nickname and locale are kept (yaykit_account), as at activation. */
 esp_err_t yk_cloud_me(yk_cloud_me_t *out, const char **code);
@@ -175,6 +179,17 @@ esp_err_t yk_cloud_inbox(const char *since, yk_cloud_inbox_fn on_item, void *ctx
 esp_err_t yk_cloud_status(const cJSON *report, const char **code);
 /** The same with the report as text: nothing of a cJSON tree is alive during the request's TLS. */
 esp_err_t yk_cloud_status_text(const char *json, const char **code);
+/** R-022 深睡定时醒 (docs/delivery/2026-12-04-r022-deep-sleep-wake.md), Yay only, development builds only for now: POST
+ *  /device/v1/wake with `json` (device-api.ts wakeAsk); ESP_OK with the answer's body in `*answer` (free() it), else
+ *  NULL and `code` as every call. A token is fetched first when the one kept is about to expire (two TLS more). Only
+ *  defined with CONFIG_YAY_DEV or Yay's CONFIG_YAY_DOZE (R-022, in its release since 0.3.5): another firmware's release
+ *  links none of it. */
+esp_err_t yk_cloud_wake(const char *json, int timeout_ms, char **answer, const char **code);
+/** The same asked with the wake pass the last answer gave (device-api.ts wakeAnswer.pass, Yay 0.3.5) as the bearer
+ *  instead of the device's token: no token fetched, so a dark wake makes one TLS connection, not three. A pass the
+ *  service no longer takes answers 401 with `code` TOKEN_EXPIRED, and the device's own token is left as it was (the
+ *  caller gets one and asks again with yk_cloud_wake). The pass never goes in a log. As yk_cloud_wake: with CONFIG_YAY_DEV or CONFIG_YAY_DOZE only. */
+esp_err_t yk_cloud_wake_pass(const char *pass, const char *json, int timeout_ms, char **answer, const char **code);
 
 /** Whether the cloud got through lately, for the system pull-down's 「连不上服务器」 (docs/delivery/2026-11-02-system-
  *  pulldown.md 8): every HTTPS connection yaykit_cloud opens (the API, the account's tokens, file parts, downloads)
@@ -189,6 +204,19 @@ int yk_cloud_reach(void);
  *  (PSRAM; free() it). `layout` NULL: yaykit-v1; `lang` the owner's language (yk_account_locale), asked for as "zh" or
  *  "en" (yk_locale_catalog: "zh…" Chinese, any other English). */
 esp_err_t yk_cloud_apps(const char *layout, const char *lang, char **json, const char **code);
+/** The same with the newer query (Yay's; an extension asks with yk_cloud_apps() as ever, 固件总策划 12-02): `max` > 0
+ *  asks for at most that many apps (`&max=`; Yay 0.3.3 asks for 8, as many as its catalog keeps, 0.3.4 for 30, those
+ *  of 「我的应用」), `icon_color` for the icons in colour too (`&iconColor=1`, B-038: the answer's items then carry
+ *  iconColorFile, 64 x 64 ARGB8888, beside iconFile; the first 8 from servers before 0.3.4's). Its answer is read up to
+ *  48 KB, in PSRAM (30 apps with colour icons: ~37 KB). 0 and false: yk_cloud_apps()'s request to the byte, and its
+ *  32 KB. */
+esp_err_t yk_cloud_apps_with(const char *layout, const char *lang, int max, bool icon_color, char **json,
+                             const char **code);
+/** The same, given up when `go_on` (NULL: never) says no (Yay 0.3.10: its list in the background, as
+ *  Bluetooth is asked for): asked before connecting, once connected, every 250 ms while the answer is awaited and every 4 KB of it: code
+ *  STOPPED, no failure of the network. The TLS handshake itself cannot be stopped. */
+esp_err_t yk_cloud_apps_while(const char *layout, const char *lang, int max, bool icon_color, bool (*go_on)(void),
+                              char **json, const char **code);
 /** GET /device/v1/updates?slug=&version=&layout= (docs/delivery/2026-10-26-yay-update-e.md 2.1): whether a newer
  *  release of `slug` than `version` is there for this device, the body ({"update": null | {version, size, sha256,
  *  url, signature, minYay}}) into *json (PSRAM; free() it). `layout` NULL: yaykit-v1. Slug, version and layout are
@@ -226,6 +254,27 @@ esp_err_t yk_cloud_get(const char *url, uint8_t *buf, size_t size, size_t *len, 
  *  A read that stalls is only left when `timeout_ms` is up. */
 esp_err_t yk_cloud_get_while(const char *url, uint8_t *buf, size_t size, size_t *len, int timeout_ms,
                              bool (*go_on)(void *ctx), void *ctx, const char **code);
+/** The connection yk_cloud_get_on leaves open from one file to the next. All zeros to begin with; the caller's, one task at
+ *  a time. */
+typedef struct {
+    void *client;      // its own; NULL: none open
+    int64_t since_ms;  // when it was left idle
+    char origin[80];   // "https://host" of it
+    int files, opened;  // got so far, and the connections they took (the caller may zero them)
+} yk_cloud_line_t;
+/** yk_cloud_get for several small files one after another (a buddy's nine pictures, 97 KB: a TLS each took 6 s of every 7,
+ *  Yay 0.3.10; only added, YK_API_LEVEL stays): the same host's next one on the connection of the one before. What made a
+ *  connection of its own every time still does: another host, the server closing or having closed it, Wi-Fi or Bluetooth
+ *  come between, TLS's buffers in internal RAM (no CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC). One that turns out dead: that file
+ *  once more, from its start, on a new one, and what comes of that is the answer, as yk_cloud_get's. A file that is not
+ *  there (a 4xx, but 408) or is too big is the answer there and then, not asked for again.
+ *  Between two files the connection is a TLS session of Yay's: whoever gives up its turn at HTTPS ends the line first.
+ *  `go_on` (NULL: never stops) is asked before connecting, as the handshake ends (it cannot be left in between) and every
+ *  4 KB; when it says no the connection closes there: code STOPPED, `*len` what came so far. */
+esp_err_t yk_cloud_get_on(yk_cloud_line_t *line, const char *url, uint8_t *buf, size_t size, size_t *len, int timeout_ms,
+                          bool (*go_on)(void *ctx), void *ctx, const char **code);
+/** Closes it. Nothing when none is open. */
+void yk_cloud_line_end(yk_cloud_line_t *line);
 /** Where yk_cloud_get_to() hands each piece: `at` is the piece's place in the file. False stops it (code WRITE). */
 typedef bool (*yk_cloud_piece_fn)(void *ctx, uint64_t at, const uint8_t *data, size_t len);
 /** The same for a file too big for memory (a factory library item, Yay 0.1.19 开发文档 4.5): from byte `from` on (a

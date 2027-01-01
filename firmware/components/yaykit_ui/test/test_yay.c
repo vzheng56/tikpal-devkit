@@ -342,6 +342,34 @@ static void test_prescale(void) {
     yk_yay_delete(b);
 }
 
+// What no Yay shows given back for a page that needs the memory (yk_yay_spare, Yay 0.3.10): the pictures drawn now stay as they
+// are, both of a pose fading into another too; the bytes are those that went; what went is made again when asked for.
+static void test_spare(void) {
+    const yk_figure_t bloom = pack("bloom");
+    CHECK(yk_yay_spare() == 0 || kept() == 0);  // what the tests before left
+    CHECK(!kept() && yk_yay_spare() == 0);
+    yk_yay_t *h = home(), *b = ring();
+    CHECK(h && yk_yay_figure(h, &bloom) && b && yk_yay_figure(b, &bloom));
+    static const yk_yay_pose_t POSES[] = {YK_YAY_GREET, YK_YAY_RESTING, YK_YAY_LISTENING, YK_YAY_THINKING, YK_YAY_READY};
+    for (int i = 0; i < 5; i++) yk_yay_pose(h, POSES[i], 0);
+    const int n = kept();
+    CHECK(n > 2 && draws_pack(h) && draws_pack(b));
+    size_t all = 0;
+    for (int i = 0; i < SLOTS; i++) all += s_cache[i].key && i != slot_of(h) && i != slot_of(b) ? s_cache[i].dsc.data_size : 0;
+    const held_t at_home = held(slot_of(h)), in_ring = held(slot_of(b));
+    const int drops = s_lv_cache_drops;
+    CHECK(all > 0 && yk_yay_spare() == all && kept() == 2 && s_lv_cache_drops == drops + n - 2);  // LVGL told of each
+    CHECK(draws_pack(h) && draws_pack(b) && same(at_home, held(slot_of(h))) && same(in_ring, held(slot_of(b))));
+    CHECK(yk_yay_spare() == 0);  // nothing left to give
+    yk_yay_pose(h, YK_YAY_GREET, 300);  // made again; the one before it still drawn while it fades
+    CHECK(draws_pack(h) && slot_drawn(h->img[!h->cur]) >= 0);
+    const held_t out = held(slot_drawn(h->img[!h->cur])), in = held(slot_of(h));
+    CHECK(yk_yay_spare() == 0 && same(out, held(slot_drawn(h->img[!h->cur]))) && same(in, held(slot_of(h))));
+    yk_yay_delete(b), yk_yay_delete(h);
+    CHECK(!kept());
+    free((void *)bloom.data);
+}
+
 int main(void) {
     const yk_figure_t bloom = pack("bloom"), mote = pack("mote");
     yk_yay_t *h = home();
@@ -523,6 +551,7 @@ int main(void) {
     free((void *)bloom.data);
     free((void *)mote.data);
     test_prescale();
+    test_spare();
     test_paper();
     test_clear();
     printf("yk_yay host tests: %d checks, %d failures\n", s_checks, s_failures);

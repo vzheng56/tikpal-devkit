@@ -15,6 +15,11 @@ esp_err_t yk_tf_card_suspend(uint32_t wait_ms);    // yk_tf_sys_suspend()
 void yk_tf_card_resume(void);                      // yk_tf_sys_resume()
 void yk_tf_card_known(yk_tf_known_t *out);         // yk_tf_sys_known()
 
+/** yk_tf_acquire() for one that looks for a card by itself, time and again (0.3.10: the recordings, yaykit_recstore.c, by
+ *  name and weakly; test/run.sh there checks the two agree). There is no pin that says a card was put in: a look that
+ *  nothing answers never is the failure that sends the card to rest for a day, nor turned away by such a rest. */
+esp_err_t yk_tf_card_look(void);
+
 /** The mounted volume's FatFs drive ("0:") into out, for what reads through FatFs itself (yk_folder_read.c): only while
  *  the caller holds the card. False when it is not mounted. */
 bool yk_tf_card_drive(char out[3]);

@@ -4,6 +4,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "esp_attr.h"
+#include "sdkconfig.h"
+
+#define YK_LINK_STATE  // this component's own state: internal RAM, as anything static
+
 /** The long mode (yk_link_keep.c) runs NimBLE: the provisioning link must not start meanwhile. A flag here rather
  *  than a call, so firmware without the long mode never links yk_link_keep.c. */
 extern volatile bool yk_link_keep_running;

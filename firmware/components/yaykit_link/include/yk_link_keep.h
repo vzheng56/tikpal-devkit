@@ -51,6 +51,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -177,13 +178,17 @@ bool yk_link_keep_subscribed(int chr);
 /** A notification on chrs[chr] to the trusted phone, when it subscribed. Cut at the link's MTU - 3. The long mode
  *  only (the unpaired mode: yk_link_keep_send()). */
 esp_err_t yk_link_keep_notify(int chr, const void *data, size_t len);
+
 /** The HID key: volume up pressed, released after 40 ms (a longer press makes an iPhone record). Trusted only. */
 esp_err_t yk_link_keep_press(void);
 /** The battery service's level (0..100). */
 void yk_link_keep_battery(int percent);
 /** 「换成这台手机？」's answer (any task). */
 void yk_link_keep_answer(bool yes);
-/** Forgets the remembered phone (development: `keep forget`). */
+/** Forgets the remembered phone and takes a new static random address, so that the forgotten phone, if it kept its
+ *  keys, finds a new device instead of one that turns them down (an iPhone: CBError 14 until 「忽略此设备」). Running,
+ *  on NimBLE's task (a phone connected is let go); not running, straight into the app's namespace (call it from the
+ *  task that starts and stops the long mode). The unpaired mode: nothing. */
 void yk_link_keep_forget(void);
 /** Console `keep`: status (either mode: connected, MTU; the unpaired mode: open, the key's state, the mark, phones let
  *  go); development builds (CONFIG_YAY_DEV) also `keep key <kid> <64 hex>` (a bench's key for this app, never a real

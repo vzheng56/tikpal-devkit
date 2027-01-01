@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "yk_round.h"
 #include "yk_ui_logic.h"
 
@@ -102,7 +103,9 @@ static void tick(lv_timer_t *t) {
 }
 
 yk_rim_t *yk_rim_create(lv_obj_t *parent) {
-    yk_rim_t *rim = calloc(1, sizeof(*rim));
+    // In PSRAM: 1.2 KB, and Yay keeps two from its start (yay_ui.c, yay_pages.c), a third at times; calloc() put them
+    // into internal RAM, which Bluetooth leaves little of (0.3.6). Under the screen's lock only, never an ISR.
+    yk_rim_t *rim = heap_caps_calloc_prefer(1, sizeof(*rim), 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
     if (!rim) return NULL;
     rim->obj = lv_obj_create(parent);
     lv_obj_remove_style_all(rim->obj);

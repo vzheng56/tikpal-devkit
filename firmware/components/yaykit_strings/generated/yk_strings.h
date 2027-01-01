@@ -28,6 +28,12 @@ typedef enum {
     YK_STR_YAYKIT_APPS_BACK_TO,
     /* yaykit.apps.backToTikpal: On the round screen (Tikpal Voice), the app ring (a double press), in its middle inside an app: held, it goes home. */
     YK_STR_YAYKIT_APPS_BACK_TO_TIKPAL,
+    /* yaykit.apps.noteCard: On the round screen (Tikpal Voice), in the middle of the app ring in the buddy's place, after a start while the apps on the card are being read; gone once they are. Two lines, the break as written: 120 px each at 24 px. */
+    YK_STR_YAYKIT_APPS_NOTE_CARD,
+    /* yaykit.apps.noteList: On the round screen (Tikpal Voice), in the middle of the app ring in the buddy's place, while the list of apps is being fetched and there is none yet. Two lines, the break as written: 120 px each at 24 px. */
+    YK_STR_YAYKIT_APPS_NOTE_LIST,
+    /* yaykit.apps.noteOffline: On the round screen (Tikpal Voice), in the middle of the app ring for two seconds as it opens with no network, when an app on it is to be downloaded or has no icon yet. Two lines, the break as written: 120 px each at 24 px. */
+    YK_STR_YAYKIT_APPS_NOTE_OFFLINE,
     /* yaykit.apps.settings: On the round screen (Tikpal Voice), the app ring (a double press), the settings' place. */
     YK_STR_YAYKIT_APPS_SETTINGS,
     /* yaykit.apps.talkIn: On the round screen (Tikpal Voice), in an app, the question after a hold the app did not use: go back to the home screen, where the buddy talks? No buddy's name (any of four may be the user's): the home screen. */
@@ -50,6 +56,20 @@ typedef enum {
     YK_STR_YAYKIT_BATTERY_NOT_CHARGING,
     /* yaykit.battery.percent: On the round screen (Tikpal Voice), On the round screen, the battery and its percent: Settings > Updates when too low to update, and the old status sheet. percent: whole percent. */
     YK_STR_YAYKIT_BATTERY_PERCENT,
+    /* yaykit.credits.weekday.fri: On the round screen (Tikpal Voice), a weekday's full name as yaykit.home.creditsBackOn and yaykit.notice.creditsBackOn put it in their sentence (the points come back on it): in the case and form that goes there. */
+    YK_STR_YAYKIT_CREDITS_WEEKDAY_FRI,
+    /* yaykit.credits.weekday.mon: On the round screen (Tikpal Voice), a weekday's full name as yaykit.home.creditsBackOn and yaykit.notice.creditsBackOn put it in their sentence (the points come back on it): in the case and form that goes there. */
+    YK_STR_YAYKIT_CREDITS_WEEKDAY_MON,
+    /* yaykit.credits.weekday.sat: On the round screen (Tikpal Voice), a weekday's full name as yaykit.home.creditsBackOn and yaykit.notice.creditsBackOn put it in their sentence (the points come back on it): in the case and form that goes there. */
+    YK_STR_YAYKIT_CREDITS_WEEKDAY_SAT,
+    /* yaykit.credits.weekday.sun: On the round screen (Tikpal Voice), a weekday's full name as yaykit.home.creditsBackOn and yaykit.notice.creditsBackOn put it in their sentence (the points come back on it): in the case and form that goes there. */
+    YK_STR_YAYKIT_CREDITS_WEEKDAY_SUN,
+    /* yaykit.credits.weekday.thu: On the round screen (Tikpal Voice), a weekday's full name as yaykit.home.creditsBackOn and yaykit.notice.creditsBackOn put it in their sentence (the points come back on it): in the case and form that goes there. */
+    YK_STR_YAYKIT_CREDITS_WEEKDAY_THU,
+    /* yaykit.credits.weekday.tue: On the round screen (Tikpal Voice), a weekday's full name as yaykit.home.creditsBackOn and yaykit.notice.creditsBackOn put it in their sentence (the points come back on it): in the case and form that goes there. */
+    YK_STR_YAYKIT_CREDITS_WEEKDAY_TUE,
+    /* yaykit.credits.weekday.wed: On the round screen (Tikpal Voice), a weekday's full name as yaykit.home.creditsBackOn and yaykit.notice.creditsBackOn put it in their sentence (the points come back on it): in the case and form that goes there. */
+    YK_STR_YAYKIT_CREDITS_WEEKDAY_WED,
     /* yaykit.face.date: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day and the weekday. date: yaykit.face.day.* (Nov 24); weekday: yaykit.face.weekday.* (Tue). */
     YK_STR_YAYKIT_FACE_DATE,
     /* yaykit.face.day.apr: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face's date line, the photo and plain styles, under the big time: the day of the month in month 4, as yaykit.face.date's date. day: 1..31, formatted by the firmware. */
@@ -138,14 +158,22 @@ typedef enum {
     YK_STR_YAYKIT_HINT_HOLD_HERE,
     /* yaykit.hint.holdKey: On the round screen (Tikpal Voice), On the round screen, the hint arrow after a tap. */
     YK_STR_YAYKIT_HINT_HOLD_KEY,
-    /* yaykit.home.backAtMidnight: On the round screen (Tikpal Voice), Yay's home screen, under Today's points are used up: when they come back. */
-    YK_STR_YAYKIT_HOME_BACK_AT_MIDNIGHT,
     /* yaykit.home.batteryLow: On the round screen (Tikpal Voice), Yay's home screen, the note under the buddy when the battery runs low. percent: whole percent. */
     YK_STR_YAYKIT_HOME_BATTERY_LOW,
     /* yaykit.home.blocked: On the round screen (Tikpal Voice), Yay's home screen, the sentence when it may not talk about it. The buddy says it, as I. */
     YK_STR_YAYKIT_HOME_BLOCKED,
     /* yaykit.home.blockedTop: On the round screen (Tikpal Voice), Yay's home screen, the top line when it may not talk about it. */
     YK_STR_YAYKIT_HOME_BLOCKED_TOP,
+    /* yaykit.home.buddyNotSwitchedInApp: Round screen (yaykit_strings, B-029): home's note line for about 3 s when the buddy chosen on the phone could not be put on the device and will not be sent again by itself (its pictures did not read; choosing the same one again sends nothing either): the next step is to pick another buddy in the Tikpal app (or make the one from a photo again). The buddy stays as it was. Calm, not an alarm. One line, 16 px, at most 280 px wide. */
+    YK_STR_YAYKIT_HOME_BUDDY_NOT_SWITCHED_IN_APP,
+    /* yaykit.home.buddyNotSwitchedRetry: Round screen (yaykit_strings, B-029): home's note line for about 3 s when the buddy chosen on the phone could not be put on the device (its download or its write failed) and the platform sends it again by itself at the next connection; the buddy stays as it was. Calm, not an alarm. One line, 16 px, at most 280 px wide. */
+    YK_STR_YAYKIT_HOME_BUDDY_NOT_SWITCHED_RETRY,
+    /* yaykit.home.buddySwitching: Round screen (yaykit_strings, B-029): home's note line, under the buddy, while the buddy chosen on the phone is on its way: its pictures downloading, then written (about a minute), a thin bar under this line. It goes when the new buddy shows. name: the buddy's name as the account has it (one of the four, or the name given to one made from a photo, up to 8 Chinese characters). Plain, not a warning. One line, 16 px, at most 280 px wide. */
+    YK_STR_YAYKIT_HOME_BUDDY_SWITCHING,
+    /* yaykit.home.buddySwitchingUnnamed: Round screen (yaykit_strings, B-029): yaykit.home.buddySwitching for a buddy made from a photo whose name the screen cannot draw, or that has none: the same note line and bar, without the name. Plain. One line, 16 px. */
+    YK_STR_YAYKIT_HOME_BUDDY_SWITCHING_UNNAMED,
+    /* yaykit.home.buddyWaitsWifi: Round screen (yaykit_strings, Yay 0.3.10): home's note line, under the buddy, in place of yaykit.home.buddySwitching and its bar, while the buddy chosen on the phone has to be downloaded and the round screen has had no network at all for 10 s or more. It goes back to buddySwitching once there is one. Plain, not a warning. One line, 16 px, at most 280 px wide. */
+    YK_STR_YAYKIT_HOME_BUDDY_WAITS_WIFI,
     /* yaykit.home.busy: On the round screen (Tikpal Voice), Yay's home screen, the sentence when the cloud is too busy to answer. */
     YK_STR_YAYKIT_HOME_BUSY,
     /* yaykit.home.busyTop: On the round screen (Tikpal Voice), Yay's home screen, the top line when the cloud is too busy to answer. */
@@ -154,6 +182,14 @@ typedef enum {
     YK_STR_YAYKIT_HOME_CONNECTED,
     /* yaykit.home.connecting: On the round screen (Tikpal Voice), Yay's home screen, the hint while the network or the session is still coming (and the notices in apps). */
     YK_STR_YAYKIT_HOME_CONNECTING,
+    /* yaykit.home.creditsBackInOneWeek: On the round screen (Tikpal Voice), Yay's home screen, under Out of points: they come back on this weekday next week, seven days on (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). */
+    YK_STR_YAYKIT_HOME_CREDITS_BACK_IN_ONE_WEEK,
+    /* yaykit.home.creditsBackOn: On the round screen (Tikpal Voice), Yay's home screen, under Out of points: the weekday they come back, two to six days on (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). day: yaykit.credits.weekday.* (Thursday). */
+    YK_STR_YAYKIT_HOME_CREDITS_BACK_ON,
+    /* yaykit.home.creditsBackToday: On the round screen (Tikpal Voice), Yay's home screen, under Out of points: they come back later today (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). */
+    YK_STR_YAYKIT_HOME_CREDITS_BACK_TODAY,
+    /* yaykit.home.creditsBackTomorrow: On the round screen (Tikpal Voice), Yay's home screen, under Out of points: they come back tomorrow (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). */
+    YK_STR_YAYKIT_HOME_CREDITS_BACK_TOMORROW,
     /* yaykit.home.didNotStart: On the round screen (Tikpal Voice), Yay's home screen, and the recovery: an app kept crashing at start and was sent back. app: its name. */
     YK_STR_YAYKIT_HOME_DID_NOT_START,
     /* yaykit.home.heldLeft: On the round screen (Tikpal Voice), Yay's home screen (F-1156): the side key is held to talk, and one press takes a minute at most. In its last 10 seconds the hint line under the words counts down what is left, 10 to 1, while the person goes on talking; at the minute yaykit.home.heldMax follows. Calm, not an alarm. n: whole seconds left. */
@@ -168,11 +204,11 @@ typedef enum {
     YK_STR_YAYKIT_HOME_IN_FEED_TOMORROW,
     /* yaykit.home.listening: On the round screen (Tikpal Voice), Yay's home screen, the top line while the side key is held and the buddy listens. */
     YK_STR_YAYKIT_HOME_LISTENING,
-    /* yaykit.home.mutedCredits: On the round screen (Tikpal Voice), Yay's home screen, the hint when the answer is not read out because today's points ran short. */
+    /* yaykit.home.mutedCredits: On the round screen (Tikpal Voice), Yay's home screen, the hint when the answer is not read out because the account's points ran short. */
     YK_STR_YAYKIT_HOME_MUTED_CREDITS,
     /* yaykit.home.mutedOther: On the round screen (Tikpal Voice), Yay's home screen, the hint when the answer is not read out for another reason. */
     YK_STR_YAYKIT_HOME_MUTED_OTHER,
-    /* yaykit.home.noCredits: On the round screen (Tikpal Voice), Yay's home screen, the top line once today's points are gone. */
+    /* yaykit.home.noCredits: On the round screen (Tikpal Voice), Yay's home screen, the top line once the account's points are gone. Not 'today': they come back weekly now (daily on an older platform). The line under it says when, if known. */
     YK_STR_YAYKIT_HOME_NO_CREDITS,
     /* yaykit.home.notHeard: On the round screen (Tikpal Voice), Yay's home screen, the sentence under the buddy when nothing was heard. The buddy says it, as I. */
     YK_STR_YAYKIT_HOME_NOT_HEARD,
@@ -182,6 +218,8 @@ typedef enum {
     YK_STR_YAYKIT_HOME_NOT_KEPT,
     /* yaykit.home.noted: On the round screen (Tikpal Voice), Yay's home screen: the side key held with no network, let go; what was said is kept on the device and answered once online (0.1.20). The buddy says it, as I, nodding. */
     YK_STR_YAYKIT_HOME_NOTED,
+    /* yaykit.home.notedInMemory: On the round screen (Tikpal Voice), Yay's home screen: as yaykit.home.noted, but what was said could be kept only in the device's memory (no memory card in it to use): switched off or restarted before it is online, it is lost. It goes onto the card by itself should one be put in. The buddy says it, as I (Yay 0.3.10). */
+    YK_STR_YAYKIT_HOME_NOTED_IN_MEMORY,
     /* yaykit.home.offlineCanTalk: Round screen (yaykit_strings, Yay 0.1.21 没网不转圈): home's note line, about 4 s, once a time offline, when the little offline mark has shown 30 s beside the clock. Holding the side key still works: what is said is kept and answered once online. Plain, not a warning. One line, 16 px, 310 wide. */
     YK_STR_YAYKIT_HOME_OFFLINE_CAN_TALK,
     /* yaykit.home.offlinePullDown: On the round screen (Tikpal Voice), Yay's home screen, offline past the grace: where to go (the pull-down has the network button). */
@@ -222,6 +260,8 @@ typedef enum {
     YK_STR_YAYKIT_INSTALL_GETTING_READY,
     /* yaykit.install.goneToo: On the round screen (Tikpal Voice), installing an app from Yay, it failed and the app it replaced could not be put back. app: its name. */
     YK_STR_YAYKIT_INSTALL_GONE_TOO,
+    /* yaykit.install.installed: On the round screen (Tikpal Voice), installing an app from Yay: the line at the top for a moment once it is written, before the app opens (Opening under it). */
+    YK_STR_YAYKIT_INSTALL_INSTALLED,
     /* yaykit.install.installing: On the round screen (Tikpal Voice), installing an app from Yay, the top line while it writes (and the recovery's). */
     YK_STR_YAYKIT_INSTALL_INSTALLING,
     /* yaykit.install.isBack: On the round screen (Tikpal Voice), installing an app from Yay, it failed and the app it replaced was put back. app: its name. */
@@ -246,14 +286,6 @@ typedef enum {
     YK_STR_YAYKIT_INSTALL_QUICK,
     /* yaykit.install.reinstallOnWeb: On the round screen (Tikpal Voice), installing an app from Yay, under {app} is gone too, when only the web can. app: its name. */
     YK_STR_YAYKIT_INSTALL_REINSTALL_ON_WEB,
-    /* yaykit.install.replaceAsk: On the round screen (Tikpal Voice), an app tapped on the app ring or in the store would take an installed app's place: asked before anything is fetched or written. The question, large. app: the installed app's name. */
-    YK_STR_YAYKIT_INSTALL_REPLACE_ASK,
-    /* yaykit.install.replaceNo: On the round screen (Tikpal Voice), an app tapped on the app ring or in the store would take an installed app's place: asked before anything is fetched or written. The button that keeps the installed app and installs nothing. */
-    YK_STR_YAYKIT_INSTALL_REPLACE_NO,
-    /* yaykit.install.replaceWhy: On the round screen (Tikpal Voice), an app tapped on the app ring or in the store would take an installed app's place: asked before anything is fetched or written. Under the question, why. app: the new app's name. */
-    YK_STR_YAYKIT_INSTALL_REPLACE_WHY,
-    /* yaykit.install.replaceYes: On the round screen (Tikpal Voice), an app tapped on the app ring or in the store would take an installed app's place: asked before anything is fetched or written. The button that replaces it and installs the new app. */
-    YK_STR_YAYKIT_INSTALL_REPLACE_YES,
     /* yaykit.install.stillHere: On the round screen (Tikpal Voice), installing an app from Yay, after it was called off or failed: the app it would have replaced. app: its name. */
     YK_STR_YAYKIT_INSTALL_STILL_HERE,
     /* yaykit.install.swapsOut: On the round screen (Tikpal Voice), installing an app from Yay, under the progress: the app it replaces. app: its name, cut with … when long. */
@@ -322,6 +354,10 @@ typedef enum {
     YK_STR_YAYKIT_MORE_INSTALLED_TAP,
     /* yaykit.more.noApps: On the round screen (Tikpal Voice), On the round screen, My apps with none. */
     YK_STR_YAYKIT_MORE_NO_APPS,
+    /* yaykit.more.recommended: On the round screen (Tikpal Voice), My apps (behind the ring's More), the line under the name of an app recommended to the owner (at most 6, listed after the ones they own), to download. eta: how long, from the yaykit.more.eta* words (not measured yet: yaykit.more.recommendedMoment). */
+    YK_STR_YAYKIT_MORE_RECOMMENDED,
+    /* yaykit.more.recommendedMoment: On the round screen (Tikpal Voice), My apps (behind the ring's More), the line under the name of an app recommended to the owner, to download, how long it takes not known (no download measured yet). yaykit.more.recommended with yaykit.more.takesMoment would be too wide for the line in English. */
+    YK_STR_YAYKIT_MORE_RECOMMENDED_MOMENT,
     /* yaykit.more.seconds: On the round screen (Tikpal Voice), My apps (behind the ring's More), the line under an app's name, on the device already: seconds to put in a place. */
     YK_STR_YAYKIT_MORE_SECONDS,
     /* yaykit.more.takesMoment: On the round screen (Tikpal Voice), My apps (behind the ring's More), the line under an app's name, to download, its time not known. */
@@ -332,7 +368,15 @@ typedef enum {
     YK_STR_YAYKIT_NOTICE_BLOCKED,
     /* yaykit.notice.busy: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), the cloud is too busy. */
     YK_STR_YAYKIT_NOTICE_BUSY,
-    /* yaykit.notice.noCredits: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), today's points are gone. */
+    /* yaykit.notice.creditsBackInOneWeek: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), one short line: the points are gone, back on this weekday next week (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). */
+    YK_STR_YAYKIT_NOTICE_CREDITS_BACK_IN_ONE_WEEK,
+    /* yaykit.notice.creditsBackOn: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), one short line: the points are gone, back on a weekday two to six days on (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). day: yaykit.credits.weekday.* (Thursday). */
+    YK_STR_YAYKIT_NOTICE_CREDITS_BACK_ON,
+    /* yaykit.notice.creditsBackToday: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), one short line: the points are gone, back later today (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). */
+    YK_STR_YAYKIT_NOTICE_CREDITS_BACK_TODAY,
+    /* yaykit.notice.creditsBackTomorrow: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), one short line: the points are gone, back tomorrow (点数周清 12-14: the platform's resetAt, worked out in the device's own time zone, Beijing's when it has none). */
+    YK_STR_YAYKIT_NOTICE_CREDITS_BACK_TOMORROW,
+    /* yaykit.notice.noCredits: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), the account's points are gone and when they come back is not known. One short line. */
     YK_STR_YAYKIT_NOTICE_NO_CREDITS,
     /* yaykit.notice.notAdded: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), not added to an account. The device says it, as me. */
     YK_STR_YAYKIT_NOTICE_NOT_ADDED,
@@ -342,6 +386,12 @@ typedef enum {
     YK_STR_YAYKIT_NOTICE_SAY_AGAIN,
     /* yaykit.notice.voiceConsent: On the round screen (Tikpal Voice), a notice in an app (over the app's own page), and the recording card's home line: a turn or an upload waits because the account has not agreed to voice yet (两套部署·语音同意). One line of 18 px; in Chinese at most 8 characters (YK_NOTICE_MAX_CHARS). */
     YK_STR_YAYKIT_NOTICE_VOICE_CONSENT,
+    /* yaykit.onboarding.activate: First setup on the round screen (Tikpal Voice), right after the language: the upper of two buttons, one above the other. It goes on to linking the round screen with the phone app (download code, or the pairing code for an app already there) and an account. The same words as the recovery's “Connect phone”. The user, 12-19: 「激活改成连上手机」: said as connecting the phone, not activating; the key keeps its name. */
+    YK_STR_YAYKIT_ONBOARDING_ACTIVATE,
+    /* yaykit.onboarding.activateLater: First setup on the round screen (Tikpal Voice), “Play for now” chosen: the small line under it, saying where connecting the phone is later. Settings is the settings ring, swiped in from the right. The user, 12-19: 「激活改成连上手机」: said as connecting the phone, not activating; the key keeps its name. */
+    YK_STR_YAYKIT_ONBOARDING_ACTIVATE_LATER,
+    /* yaykit.onboarding.activateToTalk: The round screen (Tikpal Voice) never had a phone connected (“Play for now”) and someone held the side key to talk: the line at the top, over the two buttons “I have the app” and “Get the app”. Talking needs the cloud, so it needs the phone connected first. The user, 12-19: 「激活改成连上手机」: said as connecting the phone, not activating; the key keeps its name. */
+    YK_STR_YAYKIT_ONBOARDING_ACTIVATE_TO_TALK,
     /* yaykit.onboarding.allSet: First setup on the round screen (Tikpal Voice), step 8: the end of it. The buddy raises a hand; two seconds later the home screen. */
     YK_STR_YAYKIT_ONBOARDING_ALL_SET,
     /* yaykit.onboarding.askApp: First setup on the round screen (Tikpal Voice), step 3, before any QR code: the question at the top of the page, over two buttons one above the other. Does the phone have the Tikpal app already? */
@@ -354,18 +404,26 @@ typedef enum {
     YK_STR_YAYKIT_ONBOARDING_CHARGE_FIRST,
     /* yaykit.onboarding.done: First setup on the round screen (Tikpal Voice), step 4: the phone has added the device. The buddy raises a hand, the ring closes; one second later the update step. */
     YK_STR_YAYKIT_ONBOARDING_DONE,
+    /* yaykit.onboarding.downloadApp: First setup on the round screen (Tikpal Voice), after “Connect phone”: the lower of two buttons, for someone whose phone has no app yet. It shows a plain QR code for the phone's camera that leads to the download page. */
+    YK_STR_YAYKIT_ONBOARDING_DOWNLOAD_APP,
     /* yaykit.onboarding.haveApp: First setup on the round screen (Tikpal Voice), step 3: the button under the QR code, for someone whose phone has the app already. It goes on to pairing. */
     YK_STR_YAYKIT_ONBOARDING_HAVE_APP,
+    /* yaykit.onboarding.haveAppAlready: First setup on the round screen (Tikpal Voice), after “Connect phone”: the upper of two buttons, for someone whose phone has the app already. It goes straight on to the pairing code the app scans. */
+    YK_STR_YAYKIT_ONBOARDING_HAVE_APP_ALREADY,
     /* yaykit.onboarding.hello: First setup on the round screen (Tikpal Voice), step 1: the first words after the logo becomes the buddy's face. No language is chosen yet, so the Chinese and the English are shown together, one above the other. */
     YK_STR_YAYKIT_ONBOARDING_HELLO,
     /* yaykit.onboarding.holdHere: First setup on the round screen (Tikpal Voice), step 7: in the small pill beside the arrow that points at the side button. */
     YK_STR_YAYKIT_ONBOARDING_HOLD_HERE,
     /* yaykit.onboarding.nice: First setup on the round screen (Tikpal Voice), step 7: the gesture was right. In the middle of the app ring, and after the side button practice. */
     YK_STR_YAYKIT_ONBOARDING_NICE,
+    /* yaykit.onboarding.notActivated: First setup on the round screen (Tikpal Voice): connecting the phone did not go through (the Wi-Fi's password, the phone went away, the account would not take it). Over two buttons: “Try again” and “Play for now”. The user, 12-19: 「激活改成连上手机」: said as connecting the phone, not activating; the key keeps its name. */
+    YK_STR_YAYKIT_ONBOARDING_NOT_ACTIVATED,
     /* yaykit.onboarding.notNow: First setup on the round screen (Tikpal Voice), under Plug me in first between 10 % and 15 %: goes on without the charger. */
     YK_STR_YAYKIT_ONBOARDING_NOT_NOW,
     /* yaykit.onboarding.pickOnPhone: First setup on the round screen (Tikpal Voice), step 6: the buddy and the screensaver are chosen in the app; the round screen only says so. */
     YK_STR_YAYKIT_ONBOARDING_PICK_ON_PHONE,
+    /* yaykit.onboarding.playSolo: First setup on the round screen (Tikpal Voice): the lower of the two buttons under “Connect phone”, and the second of two after connecting did not go through. No phone, no account, no network: the round screen's own things only (its faces, the rings, the apps already on it that need no network, recordings kept on the card); the phone can be connected later from Settings. */
+    YK_STR_YAYKIT_ONBOARDING_PLAY_SOLO,
     /* yaykit.onboarding.plugFirst: First setup on the round screen (Tikpal Voice), at start, 15 % or less and no charger. The device says it, as me. */
     YK_STR_YAYKIT_ONBOARDING_PLUG_FIRST,
     /* yaykit.onboarding.resume: First setup on the round screen (Tikpal Voice), back at the step it was at, after a power cut or a restart in the middle of setup. */
@@ -478,14 +536,24 @@ typedef enum {
     YK_STR_YAYKIT_RECORD_BATTERY_LINE,
     /* yaykit.record.cancelled: On the round screen (Tikpal Voice), minimal mode's recording (a black screen that only records, 0.1.20; the recording card's screens): under the grey 「Undo」 capsule. */
     YK_STR_YAYKIT_RECORD_CANCELLED,
+    /* yaykit.record.cardAway: Round screen (yaykit_strings, Yay 0.3.4). Record page, the top line, in coral, in needsCard's place: a recording would only be kept until a restart, but the memory card is not missing, only out of reach for now (the device is short of memory, Bluetooth is on, the card is lent to a computer as a USB disk, or it was in use earlier and now fails), so do not ask to insert one. Tapping the record button does not start a long recording; holding the side key for a short note still works. */
+    YK_STR_YAYKIT_RECORD_CARD_AWAY,
     /* yaykit.record.childHint: Round screen (yaykit_strings, Yay 0.2). Record page on a child's account (设计 C8), under the capsule: two lines at most. */
     YK_STR_YAYKIT_RECORD_CHILD_HINT,
     /* yaykit.record.childOff: Round screen (yaykit_strings, Yay 0.2). Record page on a child's account (设计 C8): the grey capsule. */
     YK_STR_YAYKIT_RECORD_CHILD_OFF,
+    /* yaykit.record.connectToTranscribe: Round screen (yaykit_strings). The Recording Card (录音卡 0.4.2), the first time it is opened on a round screen not added to an account yet (“Play for now”): the line under the capsule. It records as ever; once a phone is connected, what was recorded goes up and turns into text. Never read out. */
+    YK_STR_YAYKIT_RECORD_CONNECT_TO_TRANSCRIBE,
     /* yaykit.record.discard: On the round screen (Tikpal Voice), minimal mode's recording (a black screen that only records, 0.1.20; the recording card's screens): the question's button that discards the recording. */
     YK_STR_YAYKIT_RECORD_DISCARD,
     /* yaykit.record.full: On the round screen (Tikpal Voice), minimal mode lit, no memory card: the line under the record button, in coral, when nothing more fits; the side key held does not record. */
     YK_STR_YAYKIT_RECORD_FULL,
+    /* yaykit.record.goOn: Round screen (yaykit_strings, Yay 0.3.10). The other button of yaykit.record.goesLost: on all the same, the recordings lost. */
+    YK_STR_YAYKIT_RECORD_GO_ON,
+    /* yaykit.record.goesLost: Round screen (yaykit_strings, Yay 0.3.10). Large, under the buddy, with yaykit.record.unsaved small above it: the person opened an app, or an update or a restart is next, and recordings are only in the device's memory; going on loses them. Two buttons: yaykit.record.holdOn, yaykit.record.goOn. */
+    YK_STR_YAYKIT_RECORD_GOES_LOST,
+    /* yaykit.record.holdOn: Round screen (yaykit_strings, Yay 0.3.10). The main button of yaykit.record.goesLost: nothing is opened or restarted, the recordings stay. */
+    YK_STR_YAYKIT_RECORD_HOLD_ON,
     /* yaykit.record.inBattery: On the round screen (Tikpal Voice), minimal mode: its line on the way in, for 2 s, at 15 % battery. The buddy says it, as I. */
     YK_STR_YAYKIT_RECORD_IN_BATTERY,
     /* yaykit.record.inOffline: On the round screen (Tikpal Voice), minimal mode (a black screen that only records, 0.1.20): its line on the way in, for 2 s, after 10 minutes without a network. The buddy says it, as I. */
@@ -526,6 +594,8 @@ typedef enum {
     YK_STR_YAYKIT_RECORD_TOO_SHORT,
     /* yaykit.record.undo: On the round screen (Tikpal Voice), minimal mode's recording (a black screen that only records, 0.1.20; the recording card's screens): the grey capsule after a recording was discarded: a tap keeps it after all. */
     YK_STR_YAYKIT_RECORD_UNDO,
+    /* yaykit.record.unsaved: Round screen (yaykit_strings, Yay 0.3.10). Small, at the top of the question before a restart (yaykit.record.goesLost): recordings only in the device's memory, neither on a memory card nor sent. */
+    YK_STR_YAYKIT_RECORD_UNSAVED,
     /* yaykit.record.usbAsk: Round screen (yaykit_strings, Yay 0.2). Record page once saved, when plugged into a computer while recording (设计 B10). */
     YK_STR_YAYKIT_RECORD_USB_ASK,
     /* yaykit.record.usbNo: Round screen (yaykit_strings, Yay 0.2). Its other button (设计 B10). */
@@ -606,6 +676,8 @@ typedef enum {
     YK_STR_YAYKIT_SETTINGS_ABOUT,
     /* yaykit.settings.account: The settings ring on the round screen (Tikpal Voice), swiped in from the right of the main screen: a place under More. */
     YK_STR_YAYKIT_SETTINGS_ACCOUNT,
+    /* yaykit.settings.activate: The settings ring on the round screen (Tikpal Voice), swiped in from the right of the main screen: a place there only while no phone was ever connected (“Play for now”). A tap shows the two buttons “I have the app” and “Get the app”. The same words as the first setup's “Connect phone”. The user, 12-19: 「激活改成连上手机」: said as connecting the phone, not activating; the key keeps its name. */
+    YK_STR_YAYKIT_SETTINGS_ACTIVATE,
     /* yaykit.settings.alwaysOn: Settings › Screen off › the always-on page (Yay 0.1.20, the electronic badge): its title. While on, the badge keeps the screen lit. */
     YK_STR_YAYKIT_SETTINGS_ALWAYS_ON,
     /* yaykit.settings.alwaysOnLow: The always-on page, battery under 30 % and not charging: it is off and cannot be turned on. */
@@ -628,6 +700,8 @@ typedef enum {
     YK_STR_YAYKIT_SETTINGS_CENTER,
     /* yaykit.settings.dimAfter: Round screen (yaykit_strings, Yay 0.3 表盘). The clock face page (it was the screensaver's, yaykit.settings.saverAfter before 0.3), the button that steps through how soon the face dims. time: a time as yaykit.settings.seconds or .minutes give it. */
     YK_STR_YAYKIT_SETTINGS_DIM_AFTER,
+    /* yaykit.settings.dimWithScreenOff: Round screen (yaykit_strings, Yay 0.3.5 熄屏全系统统一, docs/delivery/2026-12-08-熄屏统一和深睡间隔.md 1). The clock face page, in place of yaykit.settings.dimAfter on its greyed button while the new idle rules are on and Screen off (yaykit.settings.screenOff) is not Never: the face then comes at the screen-off time and goes dark 30 s later, so its own time is not used. Name Screen off as that page is named. */
+    YK_STR_YAYKIT_SETTINGS_DIM_WITH_SCREEN_OFF,
     /* yaykit.settings.face: Round screen (yaykit_strings, Yay 0.3 表盘). The settings ring on the round screen (Tikpal Voice), swiped in from the right of the main screen: the name under the place that was the screensaver's (yaykit.settings.screensaver, which firmware before 0.3 still says). */
     YK_STR_YAYKIT_SETTINGS_FACE,
     /* yaykit.settings.minutes: A time on the round screen's screen-off dial and screensaver page. n: whole minutes. */
@@ -692,8 +766,8 @@ typedef enum {
     YK_STR_YAYKIT_SHEET_BATTERY_STOPPED,
     /* yaykit.sheet.connectingNetwork: On the round screen (Tikpal Voice), the system pull-down (every firmware's), its title while the network comes. */
     YK_STR_YAYKIT_SHEET_CONNECTING_NETWORK,
-    /* yaykit.sheet.leftToday: On the round screen (Tikpal Voice), the system pull-down (every firmware's), a row's name: today's points. */
-    YK_STR_YAYKIT_SHEET_LEFT_TODAY,
+    /* yaykit.sheet.left: On the round screen (Tikpal Voice), the system pull-down (every firmware's), a row's name: the account's points left (weekly now, daily on an older platform: no 'today'). */
+    YK_STR_YAYKIT_SHEET_LEFT,
     /* yaykit.sheet.lowCharging: On the round screen (Tikpal Voice), the system pull-down (every firmware's), the battery row's value: very low and charging. */
     YK_STR_YAYKIT_SHEET_LOW_CHARGING,
     /* yaykit.sheet.newNetwork: On the round screen (Tikpal Voice), the system pull-down (every firmware's), the button to the big pairing code. */
@@ -728,7 +802,7 @@ typedef enum {
     YK_STR_YAYKIT_STATUS_CONNECTING,
     /* yaykit.status.online: On the round screen (Tikpal Voice), the older status sheet some apps still pull down, Wi-Fi's state. */
     YK_STR_YAYKIT_STATUS_ONLINE,
-    /* yaykit.status.pointsLeft: On the round screen (Tikpal Voice), the older status sheet some apps still pull down, today's points. n: how many. */
+    /* yaykit.status.pointsLeft: On the round screen (Tikpal Voice), the older status sheet some apps still pull down, the account's points left (weekly now, daily on an older platform: no 'today'). n: how many. */
     YK_STR_YAYKIT_STATUS_POINTS_LEFT,
     /* yaykit.status.volume: On the round screen (Tikpal Voice), the older status sheet some apps still pull down, after the battery: the volume, 0 to 10. n: the step. */
     YK_STR_YAYKIT_STATUS_VOLUME,
@@ -902,6 +976,32 @@ typedef enum {
     YK_STR_YAYKIT_WIFI_WEAK,
     /* yaykit.wifi.wrongPasswordRetry: On the round screen (Tikpal Voice), Yay's settings, Wi-Fi's state: the password the phone sent was wrong. */
     YK_STR_YAYKIT_WIFI_WRONG_PASSWORD_RETRY,
+    /* yaykit.work.approve: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_KEYS). The work page, while the buddy works for the user (the cloud computer, the Mac, the browser, WorkBuddy, a turn of its own): the one line under the buddy, from ui.state's key. Seen from across the room: says nothing of the work itself. One card waits for the user's OK, answered here by voice: 「可以」, 「不行」, 「改成……」. */
+    YK_STR_YAYKIT_WORK_APPROVE,
+    /* yaykit.work.confirm.authorize: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts CONFIRM_KINDS). The work page's card waiting for the user's OK: the whole word to say (held on the side key, or on the card) for a card that grants access or changes an account. The platform takes it said in any of the four languages (CONFIRM_SAID). */
+    YK_STR_YAYKIT_WORK_CONFIRM_AUTHORIZE,
+    /* yaykit.work.confirm.delete: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts CONFIRM_KINDS). The work page's card waiting for the user's OK: the whole word to say (held on the side key, or on the card) for a card that deletes something. The platform takes it said in any of the four languages (CONFIRM_SAID). */
+    YK_STR_YAYKIT_WORK_CONFIRM_DELETE,
+    /* yaykit.work.confirm.pay: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts CONFIRM_KINDS). The work page's card waiting for the user's OK: the whole word to say (held on the side key, or on the card) for a card that pays or places an order. The platform takes it said in any of the four languages (CONFIRM_SAID). */
+    YK_STR_YAYKIT_WORK_CONFIRM_PAY,
+    /* yaykit.work.confirm.send: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts CONFIRM_KINDS). The work page's card waiting for the user's OK: the whole word to say (held on the side key, or on the card) for a card that sends to others (mail, a message, a post). The platform takes it said in any of the four languages (CONFIRM_SAID). */
+    YK_STR_YAYKIT_WORK_CONFIRM_SEND,
+    /* yaykit.work.confirm.submit: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts CONFIRM_KINDS). The work page's card waiting for the user's OK: the whole word to say (held on the side key, or on the card) for a card that submits a form, which sends what is in it. The platform takes it said in any of the four languages (CONFIRM_SAID). */
+    YK_STR_YAYKIT_WORK_CONFIRM_SUBMIT,
+    /* yaykit.work.done: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_KEYS). The work page, while the buddy works for the user (the cloud computer, the Mac, the browser, WorkBuddy, a turn of its own): the one line under the buddy, from ui.state's key. Seen from across the room: says nothing of the work itself. The work is done; the phone has what came of it. */
+    YK_STR_YAYKIT_WORK_DONE,
+    /* yaykit.work.help: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_KEYS). The work page, while the buddy works for the user (the cloud computer, the Mac, the browser, WorkBuddy, a turn of its own): the one line under the buddy, from ui.state's key. Seen from across the room: says nothing of the work itself. The work did not get done; the phone says why. */
+    YK_STR_YAYKIT_WORK_HELP,
+    /* yaykit.work.phone: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_KEYS). The work page, while the buddy works for the user (the cloud computer, the Mac, the browser, WorkBuddy, a turn of its own): the one line under the buddy, from ui.state's key. Seen from across the room: says nothing of the work itself. It waits for the user on the phone: two or more cards, a service to connect, a card only the phone or the Mac answers. */
+    YK_STR_YAYKIT_WORK_PHONE,
+    /* yaykit.work.sayOk: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_HINT_KEYS). The work page's card waiting for the user's OK, the small line under it (16–18 px, within 300 px): how to answer, held on the side key or on the card. A card a plain yes answers (ui.state confirm null). The quoted word is one the platform hears as a yes (backend voice/work-answer.ts). */
+    YK_STR_YAYKIT_WORK_SAY_OK,
+    /* yaykit.work.sayThis: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_HINT_KEYS). The work page's card waiting for the user's OK, the small line under it (16–18 px, within 300 px): how to answer, held on the side key or on the card. A card that takes its whole confirm word: the line before it, the word itself (yaykit.work.confirm.<kind>) on the next line. */
+    YK_STR_YAYKIT_WORK_SAY_THIS,
+    /* yaykit.work.thinking: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_KEYS). The work page, while the buddy works for the user (the cloud computer, the Mac, the browser, WorkBuddy, a turn of its own): the one line under the buddy, from ui.state's key. Seen from across the room: says nothing of the work itself. It is working out what to do. */
+    YK_STR_YAYKIT_WORK_THINKING,
+    /* yaykit.work.working: Round screen (yaykit_strings, Yay 0.3.3 圆屏「在干活」, contracts work-view.ts WORK_KEYS). The work page, while the buddy works for the user (the cloud computer, the Mac, the browser, WorkBuddy, a turn of its own): the one line under the buddy, from ui.state's key. Seen from across the room: says nothing of the work itself. It is at it (the ring shows how far, or a light going round). */
+    YK_STR_YAYKIT_WORK_WORKING,
     YK_STR_COUNT,
 } yk_str_t;
 

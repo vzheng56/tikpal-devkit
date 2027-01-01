@@ -65,6 +65,8 @@ uint8_t yk_more_opa(float d);
 float yk_more_from_middle(float x, float y);
 /** How lit an app is at distance d from the middle: 1 there, down to 0 at YK_MORE_LIT_R, eased (smoothstep). */
 float yk_more_lit(float d);
+/** Lit at all (yk_more_lit above this): its halo drawn and its disc a shade lighter (draw_app). */
+#define YK_MORE_LIT_MIN 0.02f
 /** Whether an app centred at (x, y) is drawn: below YK_MORE_TOP, and its disc (yk_more_size by its distance from the
  *  middle) inside the rim band. */
 bool yk_more_shown(float x, float y);
@@ -102,6 +104,10 @@ const char *yk_more_state_text(yk_more_where_t where, bool current, bool preview
  *  yk_more_state_text(). A preview's line is the same (Yay 0.1.18: no 预览版 on the screen). Returns out. */
 const char *yk_more_state_line(yk_more_where_t where, bool current, bool preview, uint32_t bytes, int eta_s,
                                bool english, char *out, size_t size);
+/** The line below for a recommended app to download (Yay 0.3.4 第 5 份; 更多页四圈 2.1 ④): 推荐 · 约 40 秒 by
+ *  yk_more_eta_text() (eta_s > 0, yaykit.more.recommended), else 推荐 · 要等一会儿 (not measured, no size:
+ *  yaykit.more.recommendedMoment); English Suggested · ~40 s, Suggested · Takes a bit. Returns out. */
+const char *yk_more_recommended_line(int eta_s, bool english, char *out, size_t size);
 /** A size by 1000: whole KB under 1 MB (860 KB), else MB with one decimal (3.1 MB). Returns out. */
 const char *yk_more_size_text(uint32_t bytes, char *out, size_t size);
 /** An app's icon at each size class (#531 4; eight since autofocus): disc x 64 / 76, as the ring's 64 in its 76, but
@@ -112,11 +118,62 @@ int yk_more_icon_px(int size_class);
 /** A tap on an app that is not the middle one opens it at once (the delivery 2.6 C) when it is on the device (in a
  *  slot, in the package cache); one to download or coming soon comes to the middle first, its line below seen. */
 bool yk_more_opens_at_once(yk_more_where_t where);
-/** A 64 x 64 A8 icon as n x n (1..128) into dst (n * n bytes): smaller by the area each pixel covers, bigger
+/** A 64 x 64 A8 icon as n x n (1..YK_MORE_ICON_MAX) into dst (n * n bytes): smaller by the area each pixel covers, bigger
  *  bilinearly (84: 1.31 times, its edges a little soft). tmp: YK_MORE_ICON_TMP floats of scratch (nothing big on the
  *  caller's stack: LVGL's task). Pure. */
-#define YK_MORE_ICON_TMP (64 * 128 + 64 + 2 * 128)
+#define YK_MORE_ICON_TMP (64 * YK_MORE_ICON_MAX + 64 + YK_MORE_ICON_MAX)
 void yk_more_icon_scale(const uint8_t *src, int n, uint8_t *dst, float *tmp);
+/** The same for a 64 x 64 RGB565A8 icon in colour (Yay 0.3.4): n x n (1..YK_MORE_ICON_MAX) RGB565A8 into dst, tight
+ *  (the colours 2 n bytes a row, then the alpha plane n a row). Each channel scaled as yk_more_icon_scale scales A8, the
+ *  colours premultiplied by their alpha (no dark fringe where it fades out), then divided back. tmp: YK_MORE_ICON_TMP
+ *  floats; planes: YK_MORE_COLOR_PLANES bytes of scratch. dst may be tmp itself (0.3.10): it is written once all four
+ *  are scaled, and tmp is the bigger. Pure. */
+#define YK_MORE_COLOR_PLANES (64 * 64 + 4 * YK_MORE_ICON_MAX * YK_MORE_ICON_MAX)
+_Static_assert(YK_MORE_ICON_TMP * sizeof(float) >= YK_MORE_ICON_MAX * YK_MORE_ICON_MAX * 3, "dst in tmp");
+void yk_more_icon_scale_rgb565a8(const uint8_t *src, int n, uint8_t *dst, float *tmp, uint8_t *planes);
+/** fg over bg at alpha a (0-255), RGB565 (the page's blending; red and blue with 6 bits of alpha, green with 8). */
+static inline uint16_t yk_more_blend565(uint16_t fg, uint16_t bg, uint32_t a) {
+    uint32_t rb = bg & 0xF81F, g = bg & 0x07E0;
+    rb += (((fg & 0xF81F) - rb) * (a >> 2)) >> 6;
+    g += (((fg & 0x07E0) - g) * a) >> 8;
+    return (uint16_t)((rb & 0xF81F) | (g & 0x07E0));
+}
+/** The sizes an app has only far from the middle (Yay 0.3.4, 固件总策划 12-03): never lit, never the middle one, so its
+ *  icon in colour is composited onto its disc ahead of time (yk_more_tile_rgb565) and copied as it is drawn. */
+#define YK_MORE_TILE_FROM 3
+bool yk_more_class_tile(int size_class);
+/** The opacity an app has at size class c's disc where it stands at rest (yk_more_opa at the distance whose
+ *  yk_more_size is that disc): 255 near the middle, YK_MORE_DIM_OPA at the far ones (255 to class 3, then 208, 182,
+ *  155, 140). Worked out once a class. */
+uint8_t yk_more_class_opa(int size_class);
+/** Whether an icon composited ahead onto size class `made`'s disc (yk_more_tile_*: that disc, at
+ *  yk_more_class_opa(made), baked in round it) may be copied as it is for an app drawn now at size class `want`, lit
+ *  `lit` (Yay 0.3.4, BOSS-2 12-03 on #3486): only onto a disc as dark as the one baked in, and not lit. Else the baked
+ *  disc shows round the icon as a square of another shade: 55 % on a full disc, a full one on the lit one in the
+ *  middle. Pure. */
+bool yk_more_tile_fits(int made, int want, float lit);
+/** Which size class's icon draw_app takes for an app now at size class `want`, lit `lit`: its own, else the nearest
+ *  made (at the same distance the smaller-numbered first, as before) that draws right there. `made`, `tile`: bit masks
+ *  by size class, made and composited ahead onto its disc. One composited only where yk_more_tile_fits; one drawn over
+ *  the disc only a size class off at most (beyond, the icon outgrows its disc: 67 px on a disc of 60). -1: none (the
+ *  caller scales the one in colour from its 64 x 64, draws one in one colour as its first character, and makes its
+ *  own). Pure. */
+int yk_more_pick_size(int want, float lit, unsigned made, unsigned tile);
+/** An app's icon in colour composited onto its disc ahead of time, as the page draws them at rest (Yay 0.3.4): the
+ *  disc (`panel` over `paper` at `opa`, as disc() fills its middle), then the icon over it at its alpha times `opa`
+ *  times `k` / 255 (255, or YK_MORE_CLOUD_OPA for one to download), with the page's own rounding (blit_colour), to the
+ *  bit. `src`: n x n tight RGB565A8 (yk_more_icon_scale_rgb565a8); the box (x0, y0, w, h) of it into dst, RGB565 rows
+ *  of `stride` bytes. Pure. */
+void yk_more_tile_rgb565(const uint8_t *src, int n, int x0, int y0, int w, int h, uint16_t panel, uint16_t paper,
+                         uint8_t opa, uint8_t k, uint8_t *dst, uint32_t stride);
+/** The same for an icon in one colour (固件总策划 12-03: the far sizes copied in one colour too): `mask` n x n A8
+ *  (yk_more_icon_scale) in `col` (dimmed already for one to download, as draw_app mixes it) over the disc at `opa`,
+ *  as blit() blends it, to the bit. Pure. */
+void yk_more_tile_a8(const uint8_t *mask, int n, int x0, int y0, int w, int h, uint16_t col, uint16_t panel,
+                     uint16_t paper, uint8_t opa, uint8_t *dst, uint32_t stride);
+/** Whether a picture of `want` bytes may be made now: the page's (`held`) stay within YK_MORE_ICONS_BUDGET, and PSRAM
+ *  (`psram_free`) keeps `floor` after it (YK_MORE_PSRAM_FLOOR, or the caller's: yk_more_psram_floor). Pure. */
+bool yk_more_icon_room(size_t held, size_t want, size_t psram_free, size_t floor);
 
 /** An opacity `v` dt_ms later on its way to `target`: the whole way (0 to 255) takes YK_MORE_FADE_MS; there, it
  *  stays. (The two lines: a new name from 0; down to YK_MORE_DRAG_*_OPA while a finger drags, back up once it lets

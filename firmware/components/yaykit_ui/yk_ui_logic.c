@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "yk_band.h"
 #include "yk_round.h"
 #include "yk_words.h"
 #include "yk_accent.h"
@@ -183,6 +184,28 @@ void yk_rim_seg_box(int seg, int r_out, int width, int32_t *x1, int32_t *y1, int
         }
     }
     *x1 = bx1, *y1 = by1, *x2 = bx2, *y2 = by2;
+}
+
+yk_band_box_t yk_band_box(int k, int n, int r_in, int r_out, int cx, int cy) {
+    if (n < 1 || n > YK_BAND_BOXES_MAX || k < 0 || k >= n) return (yk_band_box_t){0, 0, -1, -1};
+    float x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+    const float pi = 3.14159265f, from = (float)k * 2 * pi / (float)n, to = (float)(k + 1) * 2 * pi / (float)n;
+    // Its two ends, and 12, 3, 6 and 9 o'clock where it crosses them: the band bulges out furthest there.
+    float at[6];
+    int m = 0;
+    at[m++] = from, at[m++] = to;
+    for (int q = 0; q < 4; q++) {
+        const float axis = (float)q * pi / 2;
+        if (axis > from && axis < to) at[m++] = axis;
+    }
+    for (int i = 0; i < m; i++) {
+        const float sn = sinf(at[i]), cs = cosf(at[i]);
+        for (int ring = 0; ring < 2; ring++) {
+            const float r = (float)(ring ? r_out : r_in), x = (float)cx + r * sn, y = (float)cy - r * cs;
+            x0 = fminf(x0, x), y0 = fminf(y0, y), x1 = fmaxf(x1, x), y1 = fmaxf(y1, y);
+        }
+    }
+    return (yk_band_box_t){(int32_t)floorf(x0) - 1, (int32_t)floorf(y0) - 1, (int32_t)ceilf(x1) + 1, (int32_t)ceilf(y1) + 1};
 }
 
 // ---------------------------------------------------------------- subtitles
@@ -373,7 +396,7 @@ static const yk_notice_spec_t NOTICES[YK_NOTICE_COUNT] = {
     [YK_NOTICE_CONNECTING] = {YK_YAY_READY, YK_RIM_CONNECTING, "正在连接…", "Connecting…", false},
     [YK_NOTICE_OFFLINE] = {YK_YAY_READY, YK_RIM_OFF, "回 Tikpal 设置网络", "Set up Wi-Fi in Tikpal", false},
     [YK_NOTICE_NOT_ADDED] = {YK_YAY_READY, YK_RIM_OFF, "先在 Tikpal App 里添加", "Add me in the Tikpal app first", false},
-    [YK_NOTICE_NO_CREDITS] = {YK_YAY_READY, YK_RIM_OFF, "今天的点数用完了", "Out of points today", false},
+    [YK_NOTICE_NO_CREDITS] = {YK_YAY_READY, YK_RIM_OFF, "点数用完了", "Out of points", false},  // 点数周清: no 今天
     [YK_NOTICE_NOT_HEARD] = {YK_YAY_HELP, YK_RIM_OFF, "再说一次？", "Say it again?", false},
     [YK_NOTICE_BUSY] = {YK_YAY_HELP, YK_RIM_OFF, "等一下再试", "Try again soon", true},
     [YK_NOTICE_BLOCKED] = {YK_YAY_HELP, YK_RIM_OFF, "换个话题吧", "Let's try something else", false},
@@ -411,6 +434,101 @@ yk_notice_t yk_notice_net(yk_notice_net_t *net, bool connected, int64_t now_ms) 
     }
     if (!net->trying_since_ms) net->trying_since_ms = now_ms ? now_ms : 1;
     return now_ms - net->trying_since_ms >= YK_NOTICE_OFFLINE_AFTER_MS ? YK_NOTICE_OFFLINE : YK_NOTICE_CONNECTING;
+}
+
+// ---------------------------------------------------------------- when the points come back (点数周清)
+
+/** Days since 1970-01-01 of a civil date (Howard Hinnant's days_from_civil). */
+static int64_t civil_days(int64_t y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+/** `n` digits at `s` (all of them digits), else -1. */
+static int digits_at(const char *s, int n) {
+    int v = 0;
+    for (int i = 0; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v;
+}
+
+int64_t yk_credits_reset_s(const char *iso) {
+    // YYYY-MM-DDTHH:MM:SS, a fraction maybe, then Z or ±HH:MM (what z.iso.datetime() gives, with or without an offset)
+    if (!iso || strlen(iso) < 20 || iso[4] != '-' || iso[7] != '-' || iso[10] != 'T' || iso[13] != ':' || iso[16] != ':')
+        return 0;
+    const int y = digits_at(iso, 4), mo = digits_at(iso + 5, 2), d = digits_at(iso + 8, 2);
+    const int h = digits_at(iso + 11, 2), mi = digits_at(iso + 14, 2), s = digits_at(iso + 17, 2);
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59)
+        return 0;
+    const char *p = iso + 19;
+    if (*p == '.') {
+        if (p[1] < '0' || p[1] > '9') return 0;
+        for (p++; *p >= '0' && *p <= '9'; p++) {
+        }
+    }
+    int offset_min = 0;
+    if (*p == '+' || *p == '-') {
+        const int oh = digits_at(p + 1, 2), om = digits_at(p + 4, 2);
+        if (p[3] != ':' || oh < 0 || oh > 23 || om < 0 || om > 59 || p[6]) return 0;
+        offset_min = (oh * 60 + om) * (*p == '-' ? -1 : 1);
+    } else if (*p != 'Z' || p[1]) {
+        return 0;
+    }
+    return ((civil_days(y, (unsigned)mo, (unsigned)d) * 24 + h) * 60 + mi - offset_min) * 60 + s;
+}
+
+/** The day, counted from 1970-01-01, that Unix second `t` falls on in the zone `zone_min` east of UTC. */
+static int64_t zone_day(int64_t t, int zone_min) {
+    const int64_t local = t + (int64_t)zone_min * 60;
+    return local >= 0 ? local / 86400 : -((-local + 86399) / 86400);
+}
+
+yk_credits_back_t yk_credits_back(int64_t reset_s, int64_t now_s, int zone_min, int *wday) {
+    if (wday) *wday = -1;
+    if (zone_min < -720 || zone_min > 840) zone_min = YK_CREDITS_ZONE_BEIJING;  // as board_pref_tz_offset bounds it
+    if (reset_s <= 0 || now_s < YK_CREDITS_CLOCK_SET_S || reset_s <= now_s) return YK_CREDITS_BACK_UNKNOWN;
+    const int64_t day = zone_day(reset_s, zone_min), days = day - zone_day(now_s, zone_min);
+    if (days < 0 || days > 7) return YK_CREDITS_BACK_UNKNOWN;  // a weekly reset is never further: not believed
+    if (wday) *wday = (int)(((day % 7) + 7 + 4) % 7);  // 1970-01-01 was a Thursday
+    return days == 0 ? YK_CREDITS_BACK_TODAY
+         : days == 1 ? YK_CREDITS_BACK_TOMORROW
+         : days == 7 ? YK_CREDITS_BACK_IN_A_WEEK
+                     : YK_CREDITS_BACK_ON;
+}
+
+const char *yk_credits_back_words(yk_credits_back_t when, int wday, bool notice, bool english, char *out, size_t size) {
+    static const yk_str_t DAYS[7] = {YK_STR_YAYKIT_CREDITS_WEEKDAY_SUN, YK_STR_YAYKIT_CREDITS_WEEKDAY_MON,
+                                     YK_STR_YAYKIT_CREDITS_WEEKDAY_TUE, YK_STR_YAYKIT_CREDITS_WEEKDAY_WED,
+                                     YK_STR_YAYKIT_CREDITS_WEEKDAY_THU, YK_STR_YAYKIT_CREDITS_WEEKDAY_FRI,
+                                     YK_STR_YAYKIT_CREDITS_WEEKDAY_SAT};
+    static const yk_str_t NOTICE[] = {
+        [YK_CREDITS_BACK_UNKNOWN] = YK_STR_YAYKIT_NOTICE_NO_CREDITS,
+        [YK_CREDITS_BACK_TODAY] = YK_STR_YAYKIT_NOTICE_CREDITS_BACK_TODAY,
+        [YK_CREDITS_BACK_TOMORROW] = YK_STR_YAYKIT_NOTICE_CREDITS_BACK_TOMORROW,
+        [YK_CREDITS_BACK_ON] = YK_STR_YAYKIT_NOTICE_CREDITS_BACK_ON,
+        [YK_CREDITS_BACK_IN_A_WEEK] = YK_STR_YAYKIT_NOTICE_CREDITS_BACK_IN_ONE_WEEK,
+    };
+    static const yk_str_t HOME[] = {
+        [YK_CREDITS_BACK_UNKNOWN] = YK_STR_COUNT,
+        [YK_CREDITS_BACK_TODAY] = YK_STR_YAYKIT_HOME_CREDITS_BACK_TODAY,
+        [YK_CREDITS_BACK_TOMORROW] = YK_STR_YAYKIT_HOME_CREDITS_BACK_TOMORROW,
+        [YK_CREDITS_BACK_ON] = YK_STR_YAYKIT_HOME_CREDITS_BACK_ON,
+        [YK_CREDITS_BACK_IN_A_WEEK] = YK_STR_YAYKIT_HOME_CREDITS_BACK_IN_ONE_WEEK,
+    };
+    if (!out || !size) return out;
+    out[0] = 0;
+    if ((unsigned)when > YK_CREDITS_BACK_IN_A_WEEK || (when == YK_CREDITS_BACK_ON && (wday < 0 || wday > 6)))
+        when = YK_CREDITS_BACK_UNKNOWN;
+    const yk_str_t id = notice ? NOTICE[when] : HOME[when];
+    if (id == YK_STR_COUNT) return out;
+    if (when == YK_CREDITS_BACK_ON) return yk_wordf_in(english, out, size, id, yk_word_in(english, DAYS[wday]));
+    return yk_wordf_in(english, out, size, id);
 }
 
 // ---------------------------------------------------------------- Yay

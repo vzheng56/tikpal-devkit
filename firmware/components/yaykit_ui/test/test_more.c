@@ -247,22 +247,27 @@ static void test_words(void) {
     CHECK(yk_more_line_room(0, 20) == 0 && yk_more_line_room(YK_CY - 10, 20) == YK_MORE_LINE_W);
 }
 
+static int at(const yk_more_item_t *out, int n, const char *slug);
+
 static void test_pick(void) {
     yk_catalog_t cat = {.count = 5, .lang = "zh"};
     const char *slugs[] = {"language-buddy", "breathe", "party-play", "translator", "yay"};
     const char *names[] = {"口语陪练", "呼吸之间", "聚会玩", "面对面翻译", "Yay"};
     for (int i = 0; i < cat.count; i++) strcpy(cat.app[i].slug, slugs[i]), strcpy(cat.app[i].name, names[i]);
-    // In a slot (Party Play used last), in the cache (one of them also in a slot), then the catalog's on neither.
+    // In a slot (Party Play used last), in the cache (one of them also in a slot), then the catalog's on neither. The
+    // cache's homework-buddy is not in the catalog: not on the page while there is one (0.3.3, 【定案 21:48】).
     const yk_apps_slot_t inst[] = {{"breathe", 100}, {"party-play", 200}, {"yay", 999}};
     const char *const cached[] = {"homework-buddy", "breathe", "+more", "", "yay"};
     yk_more_item_t out[YK_MORE_MAX];
     int n = yk_more_pick(inst, 3, cached, 5, &cat, NULL, 0, out, YK_MORE_MAX);
-    CHECK(n == 5);
+    CHECK(n == 4);
     CHECK(!strcmp(out[0].slug, "party-play") && out[0].where == YK_MORE_SLOT && !strcmp(out[0].name, "聚会玩"));
     CHECK(!strcmp(out[1].slug, "breathe") && out[1].where == YK_MORE_SLOT);
-    CHECK(!strcmp(out[2].slug, "homework-buddy") && out[2].where == YK_MORE_CACHE && !out[2].name);  // not in the catalog
-    CHECK(!strcmp(out[3].slug, "language-buddy") && out[3].where == YK_MORE_CLOUD && !strcmp(out[3].name, "口语陪练"));
-    CHECK(!strcmp(out[4].slug, "translator") && out[4].where == YK_MORE_CLOUD);
+    CHECK(!strcmp(out[2].slug, "language-buddy") && out[2].where == YK_MORE_CLOUD && !strcmp(out[2].name, "口语陪练"));
+    CHECK(!strcmp(out[3].slug, "translator") && out[3].where == YK_MORE_CLOUD);
+    // No catalog: what is on the device, the cache's too, as before (no name: none known)
+    n = yk_more_pick(inst, 3, cached, 5, NULL, NULL, 0, out, YK_MORE_MAX);
+    CHECK(n == 3 && !strcmp(out[2].slug, "homework-buddy") && out[2].where == YK_MORE_CACHE && !out[2].name);
     for (int i = 0; i < n; i++) CHECK(!out[i].current);
     // A limit; nothing at all (never online, nothing installed).
     CHECK(yk_more_pick(inst, 3, cached, 5, &cat, NULL, 0, out, 2) == 2 && !strcmp(out[1].slug, "breathe"));
@@ -278,14 +283,119 @@ static void test_pick(void) {
     n = yk_more_pick(inst, 3, cached, 5, &cat, planned, 4, out, YK_MORE_MAX);
     CHECK(n == 6);
     if (n == 6) {
-        CHECK(!strcmp(out[2].slug, "homework-buddy") && out[2].where == YK_MORE_CACHE);  // downloaded: not coming soon
-        CHECK(!strcmp(out[4].slug, "translator") && out[4].where == YK_MORE_CLOUD && out[4].preview);
-        CHECK(!out[0].preview && !out[3].preview);
+        CHECK(!strcmp(out[3].slug, "translator") && out[3].where == YK_MORE_CLOUD && out[3].preview);
+        CHECK(!out[0].preview && !out[2].preview);
+        // the cache's homework-buddy left out (not in the catalog): the planned one, coming soon, as for any device
+        CHECK(!strcmp(out[4].slug, "homework-buddy") && out[4].where == YK_MORE_SOON);
         CHECK(!strcmp(out[5].slug, "ai-remote") && out[5].where == YK_MORE_SOON && out[5].glyph && !strcmp(out[5].glyph, "遥"));
     }
+    n = yk_more_pick(inst, 3, cached, 5, NULL, planned, 4, out, YK_MORE_MAX);  // no catalog: downloaded, not coming soon
+    CHECK(at(out, n, "homework-buddy") >= 0 && out[at(out, n, "homework-buddy")].where == YK_MORE_CACHE);
     for (int i = 0; i < n; i++) CHECK(strcmp(out[i].slug, "party-play") || out[i].where == YK_MORE_SLOT);  // in a slot
     // Nothing on the device, never online: the planned ones alone.
     CHECK(yk_more_pick(NULL, 0, NULL, 0, NULL, planned, 4, out, YK_MORE_MAX) == 4 && out[0].where == YK_MORE_CLOUD);
+}
+
+/** 项目总策划【定案 21:48】(Yay 0.3.3): the packages kept on the device (the flash cache's and the card's) the catalog does
+ *  not list are not on the page while there is a catalog (the card holds more than the store's 8; kept, not deleted);
+ *  those it lists are, as downloaded; in a slot always; no catalog (never fetched, not read): what is on the device. */
+static void test_pick_kept(void) {
+    yk_catalog_t cat = {.count = 8, .lang = "zh"};
+    for (int i = 0; i < 8; i++) snprintf(cat.app[i].slug, sizeof(cat.app[i].slug), "listed-%d", i);
+    const yk_apps_slot_t inst[] = {{"glow-ornament", 100}};  // in a slot, not listed: shown
+    const char *const kept[] = {"listed-6", "card-a", "listed-2", "card-b", "card-c"};  // the card's 14, say: three past 8
+    yk_more_item_t out[YK_MORE_MAX];
+    int n = yk_more_pick(inst, 1, kept, 5, &cat, NULL, 0, out, YK_MORE_MAX);
+    CHECK(n == 9);  // the slot's, then all 8 listed (two of them downloaded)
+    CHECK(at(out, n, "glow-ornament") == 0 && out[0].where == YK_MORE_SLOT);
+    CHECK(at(out, n, "listed-6") == 1 && out[1].where == YK_MORE_CACHE);
+    CHECK(at(out, n, "listed-2") == 2 && out[2].where == YK_MORE_CACHE);
+    CHECK(at(out, n, "card-a") < 0 && at(out, n, "card-b") < 0 && at(out, n, "card-c") < 0);
+    for (int i = 3; i < n; i++) CHECK(out[i].where == YK_MORE_CLOUD);
+    // An empty catalog (fetched, nothing in it) is a list too: only the slot's
+    yk_catalog_t none = {.count = 0, .lang = "zh"};
+    n = yk_more_pick(inst, 1, kept, 5, &none, NULL, 0, out, YK_MORE_MAX);
+    CHECK(n == 1 && !strcmp(out[0].slug, "glow-ornament"));
+    // No catalog (no network since the start, never fetched): what is on the device, the card's too, as before
+    n = yk_more_pick(inst, 1, kept, 5, NULL, NULL, 0, out, YK_MORE_MAX);
+    CHECK(n == 6 && at(out, n, "card-a") >= 0 && at(out, n, "card-c") >= 0 && out[at(out, n, "card-b")].where == YK_MORE_CACHE);
+    // The list comes (no network, then the fetch): what is shown follows it, no empty place, nothing twice, the slot's
+    // first both times; the card's past the 8 go, the listed ones stay as downloaded
+    for (int round = 0; round < 2; round++) {
+        n = yk_more_pick(inst, 1, kept, 5, round ? &cat : NULL, NULL, 0, out, YK_MORE_MAX);
+        CHECK(n == (round ? 9 : 6) && !strcmp(out[0].slug, "glow-ornament") && out[0].where == YK_MORE_SLOT);
+        for (int i = 0; i < n; i++) {
+            CHECK(out[i].slug && out[i].slug[0]);
+            for (int k = 0; k < i; k++) CHECK(strcmp(out[i].slug, out[k].slug));
+        }
+        CHECK(at(out, n, "listed-6") >= 0 && out[at(out, n, "listed-6")].where == YK_MORE_CACHE);
+        CHECK((at(out, n, "card-a") >= 0) == !round);
+    }
+}
+
+/** Where `slug` is in out[0..n), -1 when it is not. */
+static int at(const yk_more_item_t *out, int n, const char *slug) {
+    for (int i = 0; i < n; i++)
+        if (!strcmp(out[i].slug, slug)) return i;
+    return -1;
+}
+
+/** B-038 (Yay 0.3.3): a planned app out now is offered only while there is no list; once Yay has one, only what it lists
+ *  (an app it does not list cannot be installed from the page). Coming soon always; one in a slot always; one in the
+ *  package cache only when listed, since 0.3.3 (【定案 21:48】, test_pick_kept). */
+static void test_pick_listed(void) {
+    // A list without the two (the China list, say): language-buddy and translator only.
+    yk_catalog_t cat = {.count = 2, .lang = "zh"};
+    strcpy(cat.app[0].slug, "language-buddy"), strcpy(cat.app[0].name, "口语陪练");
+    strcpy(cat.app[1].slug, "translator"), strcpy(cat.app[1].name, "面对面翻译");
+    const yk_more_item_t planned[] = {
+        {.slug = "party-play", .name = "聚会玩", .where = YK_MORE_CLOUD},
+        {.slug = "breathe", .name = "呼吸之间", .where = YK_MORE_CLOUD},
+        {.slug = "homework-buddy", .name = "作业伙伴", .where = YK_MORE_SOON},
+        {.slug = "translator", .name = "面对面翻译", .where = YK_MORE_SOON},
+    };
+    yk_more_item_t out[YK_MORE_MAX];
+
+    // 1. The list is there and does not have them: not offered (tapped, the install would say NOT_IN_STORE).
+    int n = yk_more_pick(NULL, 0, NULL, 0, &cat, planned, 4, out, YK_MORE_MAX);
+    CHECK(n == 3);
+    CHECK(at(out, n, "party-play") < 0 && at(out, n, "breathe") < 0);
+    CHECK(at(out, n, "language-buddy") == 0 && out[0].where == YK_MORE_CLOUD);
+    CHECK(at(out, n, "translator") == 1 && out[1].where == YK_MORE_CLOUD);  // listed: the list's, once
+    CHECK(at(out, n, "homework-buddy") == 2 && out[2].where == YK_MORE_SOON);  // coming soon: shown, as before
+    // An empty list is a list too: the two are not offered; coming soon still is.
+    const yk_catalog_t none = {.count = 0, .lang = "zh"};
+    n = yk_more_pick(NULL, 0, NULL, 0, &none, planned, 4, out, YK_MORE_MAX);
+    CHECK(n == 2 && at(out, n, "party-play") < 0 && at(out, n, "breathe") < 0);
+    CHECK(at(out, n, "homework-buddy") == 0 && at(out, n, "translator") == 1 && out[1].where == YK_MORE_SOON);
+
+    // 2. No list yet (a new device, no network, the catalog not read): offered as before, or the page is empty.
+    n = yk_more_pick(NULL, 0, NULL, 0, NULL, planned, 4, out, YK_MORE_MAX);
+    CHECK(n == 4);
+    CHECK(at(out, n, "party-play") == 0 && out[0].where == YK_MORE_CLOUD && !strcmp(out[0].name, "聚会玩"));
+    CHECK(at(out, n, "breathe") == 1 && out[1].where == YK_MORE_CLOUD);
+    CHECK(at(out, n, "homework-buddy") == 2 && out[2].where == YK_MORE_SOON);
+
+    // 3. In a slot, whatever the list says: Party Play shown as such. In the package cache only what the list has, since
+    //    0.3.3 (【定案 21:48】: the card keeps more than the store's 8): Breathe, not in it, is not on the page.
+    const yk_apps_slot_t inst[] = {{"party-play", 100}};
+    const char *const cached[] = {"breathe"};
+    n = yk_more_pick(inst, 1, cached, 1, &cat, planned, 4, out, YK_MORE_MAX);
+    CHECK(n == 4);
+    CHECK(at(out, n, "party-play") == 0 && out[0].where == YK_MORE_SLOT);
+    CHECK(at(out, n, "breathe") < 0);
+    CHECK(at(out, n, "homework-buddy") == 3 && out[3].where == YK_MORE_SOON);
+    // ... and without a list, both on the device as such.
+    n = yk_more_pick(inst, 1, cached, 1, NULL, planned, 4, out, YK_MORE_MAX);
+    CHECK(n == 4 && out[0].where == YK_MORE_SLOT && out[1].where == YK_MORE_CACHE);
+
+    // The list has one of them: that one from the list (its name), the other left out.
+    strcpy(cat.app[2].slug, "breathe"), strcpy(cat.app[2].name, "呼吸之间 · 新");
+    cat.count = 3;
+    n = yk_more_pick(NULL, 0, NULL, 0, &cat, planned, 4, out, YK_MORE_MAX);
+    CHECK(n == 4 && at(out, n, "party-play") < 0);
+    const int b = at(out, n, "breathe");
+    CHECK(b == 2 && out[b].where == YK_MORE_CLOUD && !strcmp(out[b].name, "呼吸之间 · 新"));
 }
 
 /** Yay 0.1.4's delivery 2.3: how long, or the size, for one to download. */
@@ -327,6 +437,14 @@ static void test_state_line(void) {
     CHECK(!strcmp(yk_more_state_line(YK_MORE_CLOUD, false, true, 3100000, 0, false, out, sizeof(out)), "要等一会儿 · 3.1 MB"));
     CHECK(!strcmp(yk_more_state_line(YK_MORE_CLOUD, false, true, 3100000, 0, true, out, sizeof(out)), "Takes a moment · 3.1 MB"));
     CHECK(!strcmp(yk_more_state_line(YK_MORE_CLOUD, false, true, 0, 0, false, out, sizeof(out)), "要等一会儿"));
+    // Recommended (第 5 份, 更多页四圈 2.1 ④): 推荐 · and the estimate; not measured, 推荐 · 要等一会儿 (no size)
+    CHECK(!strcmp(yk_more_recommended_line(36, false, out, sizeof(out)), "推荐 · 约 40 秒"));
+    CHECK(!strcmp(yk_more_recommended_line(36, true, out, sizeof(out)), "Suggested · ~40 s"));
+    CHECK(!strcmp(yk_more_recommended_line(75, false, out, sizeof(out)), "推荐 · 约 1 分钟"));
+    CHECK(!strcmp(yk_more_recommended_line(0, false, out, sizeof(out)), "推荐 · 要等一会儿"));
+    CHECK(!strcmp(yk_more_recommended_line(0, true, out, sizeof(out)), "Suggested · Takes a bit"));
+    CHECK(!strcmp(yk_more_recommended_line(-1, false, out, sizeof(out)), "推荐 · 要等一会儿"));
+    CHECK(yk_more_recommended_line(36, false, out, 0) == out);
     // In the package cache (Yay 0.1.5's delivery 3): the copying's seconds, nothing of the network
     CHECK(!strcmp(yk_more_state_line(YK_MORE_CACHE, false, false, 3100000, 10, false, out, sizeof(out)), "约 10 秒"));
     CHECK(!strcmp(yk_more_state_line(YK_MORE_CACHE, false, false, 3100000, 10, true, out, sizeof(out)), "~10 s"));
@@ -382,9 +500,9 @@ static void test_icon_scale(void) {
     CHECK(yk_more_icon_px(1) == 83 && yk_more_icon_px(3) == 59 && yk_more_icon_px(5) == 46 && yk_more_icon_px(6) == 42);
     CHECK(yk_more_icon_px(-1) == 84 && yk_more_icon_px(9) == 39);
     for (int g = 1; g < YK_MORE_GLYPHS; g++) CHECK(yk_more_icon_px(g) < yk_more_icon_px(g - 1));
-    static uint8_t src[64 * 64], dst[128 * 128];
+    static uint8_t src[64 * 64], dst[YK_MORE_ICON_MAX * YK_MORE_ICON_MAX];
     static float tmp[YK_MORE_ICON_TMP];
-    const int sizes[] = {84, 67, 51, 39, 64, 1, 128};
+    const int sizes[] = {84, 67, 51, 39, 64, 1, 83};
     for (size_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
         const int n = sizes[k];
         memset(src, 255, sizeof(src));  // all ink: all ink
@@ -480,10 +598,248 @@ static void test_fade(void) {
     CHECK(YK_MORE_DRAG_NAME_OPA == 140 && YK_MORE_DRAG_STATE_OPA == 102);  // 55 %, 40 % (the interaction draft)
 }
 
+/** Yay 0.3.4: the page from the store's whole list (yk_more_pick_list), in colour or not, its pictures' room. */
+static void test_pick_list(void) {
+    static const uint8_t col[YK_MORE_ICON_RGB565A8_BYTES], a8[64 * 64];
+    const yk_more_item_t list[] = {
+        {.slug = "breathe", .name = "呼吸之间", .where = YK_MORE_CLOUD, .icon = a8, .icon_rgb565a8 = col},
+        {.slug = "party-play", .name = "聚会玩", .where = YK_MORE_CLOUD, .preview = true},
+        {.slug = "owned-1", .name = "拿过的", .where = YK_MORE_CLOUD},
+        {.slug = "rec-1", .name = "推荐的", .where = YK_MORE_CLOUD},
+        {.slug = "rest-1", .name = "其余的", .where = YK_MORE_CLOUD},
+        {.slug = "yay", .name = "Yay", .where = YK_MORE_CLOUD},
+        {.slug = "breathe", .name = "again", .where = YK_MORE_CLOUD},
+    };
+    const yk_apps_slot_t inst[] = {{"breathe", 100}, {"translator", 200}};
+    const char *const cached[] = {"card-app", "party-play", "+more", ""};
+    yk_more_item_t out[YK_MORE_MAX];
+    // From the middle out: in a slot (used last first), downloaded, then the list's others in its order. card-app, on
+    // the card but not in the list, is left out (统管 12-08, rc3: as yk_more_pick since 0.3.3); a slot's always comes.
+    int n = yk_more_pick_list(inst, 2, cached, 4, list, 7, out, YK_MORE_MAX);
+    CHECK(n == 6);
+    CHECK(!strcmp(out[0].slug, "translator") && out[0].where == YK_MORE_SLOT && !out[0].name);  // not in the list
+    CHECK(!strcmp(out[1].slug, "breathe") && out[1].where == YK_MORE_SLOT && !strcmp(out[1].name, "呼吸之间") &&
+          out[1].icon_rgb565a8 == col && out[1].icon == a8);  // the list's item, where it is on the device
+    CHECK(!strcmp(out[2].slug, "party-play") && out[2].where == YK_MORE_CACHE && out[2].preview);
+    CHECK(!strcmp(out[3].slug, "owned-1") && out[3].where == YK_MORE_CLOUD && !strcmp(out[4].slug, "rec-1") &&
+          !strcmp(out[5].slug, "rest-1"));  // Yay and a repeat left out
+    CHECK(at(out, n, "card-app") < 0);
+    for (int i = 0; i < n; i++) CHECK(out[i].where != YK_MORE_SOON && !out[i].current);
+    // `recommended` (第 5 份) only while to download: one the list recommends that is on the device says where it is
+    {
+        yk_more_item_t rec[] = {{.slug = "breathe", .where = YK_MORE_CLOUD, .recommended = true},
+                                {.slug = "card-app", .where = YK_MORE_CLOUD, .recommended = true},
+                                {.slug = "rec-1", .where = YK_MORE_CLOUD, .recommended = true},
+                                {.slug = "rest-1", .where = YK_MORE_CLOUD}};
+        yk_more_item_t got[YK_MORE_MAX];
+        // party-play, downloaded but not in this list, is left out (rc3)
+        CHECK(yk_more_pick_list(inst, 2, cached, 4, rec, 4, got, YK_MORE_MAX) == 5);
+        CHECK(!strcmp(got[1].slug, "breathe") && got[1].where == YK_MORE_SLOT && !got[1].recommended);
+        CHECK(!strcmp(got[2].slug, "card-app") && got[2].where == YK_MORE_CACHE && !got[2].recommended);
+        CHECK(!strcmp(got[3].slug, "rec-1") && got[3].where == YK_MORE_CLOUD && got[3].recommended);
+        CHECK(!strcmp(got[4].slug, "rest-1") && !got[4].recommended);
+    }
+    // No list (none fetched this start): the device's only, all of them (card-app too)
+    n = yk_more_pick_list(inst, 2, cached, 4, NULL, 0, out, YK_MORE_MAX);
+    CHECK(n == 4 && out[2].where == YK_MORE_CACHE && !strcmp(out[2].slug, "card-app") && !out[2].name);
+    CHECK(out[3].where == YK_MORE_CACHE && !strcmp(out[3].slug, "party-play") && !out[3].name);
+    CHECK(yk_more_pick_list(NULL, 0, NULL, 0, NULL, 0, out, YK_MORE_MAX) == 0);
+    // An empty list is a list too (fetched, nothing for this owner): the slots' only, nothing from the card
+    {
+        static const yk_more_item_t empty[1];
+        n = yk_more_pick_list(inst, 2, cached, 4, empty, 0, out, YK_MORE_MAX);
+        CHECK(n == 2 && out[0].where == YK_MORE_SLOT && out[1].where == YK_MORE_SLOT);
+    }
+    // The China account (12-08): its list of 3, seven on the card. Only the listed one of those, once, where it is.
+    {
+        const yk_more_item_t cn[] = {{.slug = "language-buddy", .name = "口语陪练", .where = YK_MORE_CLOUD},
+                                     {.slug = "translator", .name = "面对面翻译", .where = YK_MORE_CLOUD},
+                                     {.slug = "recording-card", .name = "录音卡", .where = YK_MORE_CLOUD}};
+        const char *const card[] = {"selfie", "with-you", "night-light", "recording-card", "muyu", "pomodoro", "breathe"};
+        const yk_apps_slot_t one[] = {{"breathe", 100}};
+        n = yk_more_pick_list(one, 1, card, 7, cn, 3, out, YK_MORE_MAX);
+        CHECK(n == 4);
+        CHECK(!strcmp(out[0].slug, "breathe") && out[0].where == YK_MORE_SLOT);  // in a slot: whatever the list says
+        CHECK(!strcmp(out[1].slug, "recording-card") && out[1].where == YK_MORE_CACHE && !strcmp(out[1].name, "录音卡"));
+        CHECK(!strcmp(out[2].slug, "language-buddy") && out[2].where == YK_MORE_CLOUD);
+        CHECK(!strcmp(out[3].slug, "translator") && out[3].where == YK_MORE_CLOUD);
+        for (int i = 0; i < 7; i++) CHECK(!strcmp(card[i], "breathe") || !strcmp(card[i], "recording-card") || at(out, n, card[i]) < 0);
+    }
+    // At most max, and YK_MORE_MAX; 30 from the list
+    CHECK(yk_more_pick_list(inst, 2, cached, 4, list, 7, out, 3) == 3 && !strcmp(out[2].slug, "party-play"));
+    static yk_more_item_t many[40];
+    static char slugs[40][12];
+    for (int i = 0; i < 40; i++) snprintf(slugs[i], sizeof(slugs[i]), "app-%d", i), many[i] = (yk_more_item_t){.slug = slugs[i]};
+    CHECK(yk_more_pick_list(NULL, 0, NULL, 0, many, 30, out, YK_MORE_MAX) == 30 && !strcmp(out[29].slug, "app-29"));
+    CHECK(yk_more_pick_list(NULL, 0, NULL, 0, many, 40, out, 100) == 40);
+
+    // In colour as soon as one is (0.3.10, 用户 12-24): one without its colour one keeps none of the others from theirs,
+    // whatever it has: nothing, an icon for a page in one colour alone (icon_builtin), its own in one colour
+    yk_more_item_t it[3] = {{.slug = "a", .icon = a8, .icon_rgb565a8 = col}, {.slug = "b"}, {.slug = "c", .icon_rgb565a8 = col}};
+    CHECK(yk_more_items_colour(it, 3));
+    it[1].icon = a8;
+    CHECK(yk_more_items_colour(it, 3));
+    it[1].icon_builtin = true;  // 作业伙伴, taken off the store: list or no list
+    CHECK(yk_more_items_colour(it, 3));
+    it[0].icon_rgb565a8 = NULL;
+    CHECK(yk_more_items_colour(it, 3) && !yk_more_items_colour(it, 2));  // one is enough, wherever it is
+    it[2].icon_rgb565a8 = NULL;
+    CHECK(!yk_more_items_colour(it, 3) && !yk_more_items_colour(NULL, 0) && !yk_more_items_colour(NULL, 3));  // none
+
+    // Room: under the budget, and PSRAM keeps what is to be left free (1 MB; the caller's: yk_more_psram_floor)
+    CHECK(YK_MORE_ICONS_BUDGET + 96u * 1024u <= 1024u * 1024u);  // the page's and Yay's 8 converted: 1 MB at most
+    const size_t floors[] = {YK_MORE_PSRAM_FLOOR, 512u * 1024u};
+    for (int i = 0; i < 2; i++) {
+        const size_t f = floors[i];
+        CHECK(yk_more_icon_room(0, 21168, f + 21168, f) && !yk_more_icon_room(0, 21168, f + 21167, f));
+        CHECK(yk_more_icon_room(YK_MORE_ICONS_BUDGET - 100, 100, 8u << 20, f));
+        CHECK(!yk_more_icon_room(YK_MORE_ICONS_BUDGET - 99, 100, 8u << 20, f));  // the budget the same whatever is left free
+    }
+}
+
+/** Yay 0.3.4: an icon in colour scaled as A8 ones are, premultiplied (no dark fringe), its alpha as A8's scaling. */
+static void test_icon_scale_colour(void) {
+    static uint8_t src[YK_MORE_ICON_RGB565A8_BYTES], dst[YK_MORE_ICON_MAX * YK_MORE_ICON_MAX * 3], planes[YK_MORE_COLOR_PLANES];
+    static uint8_t a8[64 * 64], a8_out[YK_MORE_ICON_MAX * YK_MORE_ICON_MAX];
+    static float tmp[YK_MORE_ICON_TMP];
+    // A coral disc (#DF795D: 0xDBCB) on nothing, white (0xFFFF) where it is clear: the white must not bleed in
+    for (int p = 0; p < 64 * 64; p++) {
+        const int x = p % 64, y = p / 64, dx = x - 32, dy = y - 32;
+        const bool in = dx * dx + dy * dy < 28 * 28;
+        const uint16_t v = in ? 0xDBCB : 0xFFFF;
+        src[2 * p] = (uint8_t)v, src[2 * p + 1] = (uint8_t)(v >> 8);
+        src[2 * 4096 + p] = a8[p] = in ? 255 : 0;
+    }
+    const int sizes[] = {84, 67, 51, 39, 64};
+    for (size_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
+        const int n = sizes[k];
+        yk_more_icon_scale_rgb565a8(src, n, dst, tmp, planes);
+        yk_more_icon_scale(a8, n, a8_out, tmp);
+        int same_alpha = 1, coral = 1, lit = 0;
+        for (int p = 0; p < n * n; p++) {
+            const uint8_t a = dst[2 * n * n + p];
+            if (abs((int)a - (int)a8_out[p]) > 1) same_alpha = 0;
+            if (!a) continue;
+            lit++;
+            const unsigned v = dst[2 * p] | (unsigned)dst[2 * p + 1] << 8;
+            const int r = (int)((v >> 11) & 31), g = (int)((v >> 5) & 63), b = (int)(v & 31);
+            if (a >= 16 && (abs(r - 27) > 1 || abs(g - 30) > 2 || abs(b - 11) > 1)) coral = 0;  // 0xDBCB: 27, 30, 11
+        }
+        CHECK(same_alpha && coral && lit > n * n / 3);
+        CHECK(dst[2 * n * n] == 0 && dst[0] == 0 && dst[1] == 0);  // a clear corner: nothing, not white
+    }
+    // Out of range: nothing written
+    memset(dst, 0x5A, 16);
+    yk_more_icon_scale_rgb565a8(src, 0, dst, tmp, planes);
+    yk_more_icon_scale_rgb565a8(src, YK_MORE_ICON_MAX + 1, dst, tmp, planes);
+    CHECK(dst[0] == 0x5A && dst[15] == 0x5A);
+}
+
+/** Yay 0.3.4 (固件总策划 12-03): the far sizes' icons composited onto their discs ahead, exactly as they were drawn. */
+static void test_tile(void) {
+    CHECK(!yk_more_class_tile(0) && !yk_more_class_tile(2) && yk_more_class_tile(3) && yk_more_class_tile(7) &&
+          !yk_more_class_tile(8) && !yk_more_class_tile(-1));
+    CHECK(yk_more_class_opa(0) == 255 && yk_more_class_opa(2) == 255 && yk_more_class_opa(3) == 255);
+    CHECK(yk_more_class_opa(7) == YK_MORE_DIM_OPA);  // two steps away and farther
+    const int o4 = yk_more_class_opa(4);  // two rows away (sqrt 3 steps): on the way down to 55 %
+    CHECK(o4 > YK_MORE_DIM_OPA && o4 < 255 && o4 == yk_more_opa(YK_MORE_STEP * 1.7320508f) &&
+          abs(o4 - (int)yk_more_opa(YK_MORE_STEP * 1.7320508f)) <= 1);
+    for (int c = 1; c < YK_MORE_GLYPHS; c++) CHECK(yk_more_class_opa(c) <= yk_more_class_opa(c - 1));
+    CHECK(yk_more_class_opa(4) == 208 && yk_more_class_opa(5) == 182 && yk_more_class_opa(6) == 155);  // each its own
+    // Borrowed (BOSS-2 12-03 on #3486): one composited onto another size's disc only onto a disc as dark, not lit
+    for (int m = 0; m < YK_MORE_GLYPHS; m++)
+        for (int w = 0; w < YK_MORE_GLYPHS; w++) {
+            const bool same = yk_more_class_opa(m) == yk_more_class_opa(w);
+            CHECK(yk_more_tile_fits(m, w, 0) == same && yk_more_tile_fits(m, w, YK_MORE_LIT_MIN) == same);
+            CHECK(!yk_more_tile_fits(m, w, 0.03f) && !yk_more_tile_fits(m, w, 1));  // lit: a lighter disc
+        }
+    CHECK(yk_more_tile_fits(3, 0, 0) && yk_more_tile_fits(3, 2, 0));  // full onto full
+    CHECK(!yk_more_tile_fits(7, 3, 0) && !yk_more_tile_fits(3, 7, 0) && !yk_more_tile_fits(7, 0, 0));  // 55 % vs full
+    CHECK(!yk_more_tile_fits(3, 0, 0.5f));  // full onto the lit one in the middle
+    CHECK(!yk_more_tile_fits(5, 6, 0) && !yk_more_tile_fits(7, 6, 0));  // the far ones: each a shade of its own
+    CHECK(!yk_more_tile_fits(-1, 3, 0) && !yk_more_tile_fits(3, YK_MORE_GLYPHS, 0));
+    // Which size's icon: own first; the nearest that draws right, the smaller-numbered first; none: -1
+    const unsigned near = 0x7, far = 0xF8;  // made: the near sizes drawn over the disc, the far composited
+    CHECK(yk_more_pick_size(1, 0, near, 0) == 1 && yk_more_pick_size(5, 0, 0xFF, far) == 5);  // its own
+    CHECK(yk_more_pick_size(1, 0, 0x5, 0) == 0);  // 0 and 2 made: the smaller-numbered
+    CHECK(yk_more_pick_size(1, 0, 1u << 3, far) == 3 && yk_more_pick_size(1, 0.5f, 1u << 3, far) == -1);  // lit: not 3's
+    CHECK(yk_more_pick_size(6, 0, (1u << 5) | (1u << 7), far) == -1);  // the far ones' squares (the case seen)
+    CHECK(yk_more_pick_size(6, 0, (1u << 5) | (1u << 7) | (1u << 6), far) == 6);
+    CHECK(yk_more_pick_size(4, 0, near | (1u << 3), far) == -1);  // 2 two sizes off, 3 a full disc's
+    CHECK(yk_more_pick_size(3, 0, near, 0) == 2 && yk_more_pick_size(4, 0, 1u << 3, 0) == 3);  // drawn over: a size off
+    CHECK(yk_more_pick_size(5, 0, 1u << 3, 0) == -1);  // two off
+    CHECK(yk_more_pick_size(0, 0, 0, 0) == -1 && yk_more_pick_size(-1, 0, 0xFF, 0) == -1 &&
+          yk_more_pick_size(YK_MORE_GLYPHS, 0, 0xFF, 0) == -1);
+    // A 4 x 4 icon: clear, opaque coral, half, a little; the box (1, 1, 3, 3) of it
+    enum { N = 4 };
+    uint8_t src[N * N * 3];
+    const uint16_t coral = 0xDBCB, panel = 0x31A5, paper = 0x10E3;
+    const uint8_t a[N * N] = {0, 0, 0, 0, 0, 255, 128, 0, 0, 10, 255, 0, 0, 0, 0, 0};
+    for (int p = 0; p < N * N; p++) src[2 * p] = (uint8_t)coral, src[2 * p + 1] = coral >> 8, src[2 * N * N + p] = a[p];
+    uint16_t out[3 * 3];
+    // Full (near the middle, installed): the disc as it is, the icon over it at its alpha
+    yk_more_tile_rgb565(src, N, 1, 1, 3, 3, panel, paper, 255, 255, (uint8_t *)out, 3 * 2);
+    CHECK(out[0] == coral && out[1] == yk_more_blend565(coral, panel, 128) && out[2] == panel);
+    CHECK(out[3] == yk_more_blend565(coral, panel, 10) && out[4] == coral && out[8] == panel);
+    // Far (55 %), to download (42 %): the disc over the paper, the icon at alpha x opa x 42 %, rounded as the page does
+    const uint8_t o = YK_MORE_DIM_OPA;
+    const uint16_t disc = yk_more_blend565(panel, paper, o);
+    const uint32_t eff = o * YK_MORE_CLOUD_OPA / 255;
+    yk_more_tile_rgb565(src, N, 1, 1, 3, 3, panel, paper, o, YK_MORE_CLOUD_OPA, (uint8_t *)out, 3 * 2);
+    CHECK(out[2] == disc && out[8] == disc);
+    CHECK(out[0] == yk_more_blend565(coral, disc, (255 * eff + 128) >> 8));
+    CHECK(out[1] == yk_more_blend565(coral, disc, (128 * eff + 128) >> 8));
+    CHECK(out[3] == yk_more_blend565(coral, disc, (10 * eff + 128) >> 8));
+    // Installed far away: no 42 %
+    yk_more_tile_rgb565(src, N, 1, 1, 3, 3, panel, paper, o, 255, (uint8_t *)out, 3 * 2);
+    CHECK(out[0] == yk_more_blend565(coral, disc, (255 * o + 128) >> 8));
+    // A row's stride wider than its pixels: only w of them written
+    uint16_t wide[3 * 4];
+    for (int i = 0; i < 12; i++) wide[i] = 0x5A5A;
+    yk_more_tile_rgb565(src, N, 1, 1, 3, 3, panel, paper, 255, 255, (uint8_t *)wide, 4 * 2);
+    CHECK(wide[0] == coral && wide[3] == 0x5A5A && wide[4] == yk_more_blend565(coral, panel, 10) && wide[7] == 0x5A5A);
+    // In one colour, as blit() blends a mask: the colour (dimmed by the caller) at alpha x opa over the disc
+    uint8_t mask[N * N];
+    for (int p = 0; p < N * N; p++) mask[p] = a[p];
+    yk_more_tile_a8(mask, N, 1, 1, 3, 3, coral, panel, paper, 255, (uint8_t *)out, 3 * 2);
+    CHECK(out[0] == coral && out[1] == yk_more_blend565(coral, panel, 128) && out[2] == panel && out[8] == panel);
+    yk_more_tile_a8(mask, N, 1, 1, 3, 3, coral, panel, paper, o, (uint8_t *)out, 3 * 2);
+    CHECK(out[2] == disc && out[0] == yk_more_blend565(coral, disc, (255 * o + 128) >> 8));
+    CHECK(out[3] == yk_more_blend565(coral, disc, (10 * o + 128) >> 8));
+    yk_more_tile_a8(mask, N, 1, 1, 3, 3, coral, panel, paper, 2, (uint8_t *)out, 3 * 2);  // nothing drawn at LV_OPA_MIN
+    CHECK(out[0] == yk_more_blend565(panel, paper, 2) && out[4] == out[0]);
+}
+
+/** B-043's line (BOSS-2 12-05): p50, p95, p99 of the moving frames, from their count a millisecond. */
+static void test_hist(void) {
+    uint32_t h[YK_MORE_HIST_MS] = {0};
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 50) == -1);  // no frames
+    h[16] = 100;
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 50) == 16 && yk_more_hist_pct(h, YK_MORE_HIST_MS, 99) == 16);
+    // 1,000 frames: 900 at 15 ms, 90 at 25, 9 at 34, 1 at 64 and longer
+    memset(h, 0, sizeof(h));
+    h[15] = 900, h[25] = 90, h[34] = 9, h[YK_MORE_HIST_MS - 1] = 1;
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 50) == 15);
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 90) == 15);  // the 900th
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 95) == 25);
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 99) == 25);   // the 990th
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 100) == YK_MORE_HIST_MS - 1);
+    h[25] = 89, h[34] = 10;  // one more slow one: p99 among them
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 99) == 34);
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, -1) == -1 && yk_more_hist_pct(h, YK_MORE_HIST_MS, 101) == -1);
+    CHECK(yk_more_hist_pct(h, YK_MORE_HIST_MS, 0) == 15);  // the first frame's
+}
+
 int main(void) {
+    test_tile();
+    test_hist();
+    test_pick_list();
+    test_icon_scale_colour();
     test_state_line();
     test_icon_scale();
     test_pick();
+    test_pick_listed();
+    test_pick_kept();
     test_places();
     test_sizes();
     test_autofocus();

@@ -2,8 +2,12 @@
 // order every extension firmware follows: NVS (never erased) -> yaykit_app (crash loop guard) -> board -> side
 // key -> Yaykit Link -> screen -> console -> yk_app_ready(). The app itself is a tap counter: a tap on the screen adds
 // one, a hold of the side key resets. The side key means what it means in every app (the round-screen design 6): a
-// tap turns this main screen off and on again, a double click opens the app ring (yaykit_app), and the first time in
-// the app the hint arrow says so (yk_hint APPS). A button
+// tap puts this main screen out (yk_app_screen_off()), a double click opens the app ring (yaykit_app), and the first
+// time in the app the hint arrow says so (yk_hint APPS). The screen is yaykit_app's (kit 1.17): left alone for the
+// main firmware's screen-off time it goes out by itself; then only the side key wakes it (a touch does nothing on a
+// sleeping screen, as in the main firmware, but in the 240 ms it fades out), and that press only lights it, the app
+// never sees it. An app that keeps the screen on for something (yk_app_keep_screen_on) or works on with it dark
+// (yk_app_keep_awake: sound, a countdown) says so while it does. A button
 // shows the app's 应用码 for the Tikpal app to scan (yaykit_voicecode, API level 4; devkit docs/voice-code.md): the same
 // page code the system pull-down shows, here to show how; drop it if the app has no use for it. Copy this directory,
 // rename the slug and the project, then replace the counter with your app.
@@ -26,7 +30,6 @@
 #include "yaykit_key.h"
 #include "yaykit_link.h"
 #include "yaykit_ui.h"
-#include "yk_apps.h"
 #include "yk_hint.h"
 #include "yk_vc_view.h"
 
@@ -43,8 +46,8 @@ static int64_t s_press_us;
 
 /** Through yaykit_app (yk_app_on_key): returns whether the event was used. The side key keeps its meaning in every
  *  app (the round-screen design 6: an app may leave a gesture unused, never give it another use): a tap stops or goes
- *  back, and on the main screen (the template has only that) turns the screen off, and on again; a hold talks or ends
- *  a practice: here it ends the round. A hold an app does not use asks 「回到主屏幕说？」; this one uses both. */
+ *  back, and on the main screen (the template has only that) puts the screen out; the tap that lights it again is
+ *  yaykit_app's and never comes here. A hold talks or ends a practice: here it ends the round. A hold an app does not use asks 「回到主屏幕说？」; this one uses both. */
 static bool on_key(const yk_key_event_t *ev, void *ctx) {
     (void)ctx;
     if (yk_vc_on_key(ev)) return true;  // a tap while the code shows hides it, and nothing else
@@ -75,24 +78,12 @@ static void show(void) {
     lv_label_set_text(s_value, text);
 }
 
-/** LVGL timer: runs with the board lock held, so it may touch the screen (and turn it off and on). */
+/** LVGL timer: runs with the board lock held, so it may touch the screen. */
 static void tick(lv_timer_t *timer) {
     (void)timer;
-    if (board_display_asleep()) {
-        // Off: only the side key lights it (touch is not read), and the press that does is only that. A double click
-        // opens the app ring over this screen: lit for it too, or the ring opens dark.
-        if (s_key_tap || s_held || yk_apps_is_open()) {
-            s_key_tap = s_held = false;
-            board_display_wake(yk_app_brightness());  // the main firmware's, capped while the battery is low
-            lv_display_trigger_activity(NULL);
-            printf("TEMPLATE_SCREEN on\n");
-        }
-        return;
-    }
     if (s_key_tap) {
         s_key_tap = false;
-        board_display_sleep();
-        printf("TEMPLATE_SCREEN off\n");
+        yk_app_screen_off();  // the way yaykit_app puts it out when left alone; it lights it again, not the app
         return;
     }
     if (s_counted) {
@@ -111,6 +102,14 @@ static void tick(lv_timer_t *timer) {
     }
 }
 
+/** yaykit_app put the screen out or lit it (left alone, yk_app_screen_off(), the side key pressed after): an app with
+ *  something moving stops it here and starts it again. In the LVGL task with the board lock held: LVGL objects may be
+ *  touched, nothing waited for (no network, no flash). The template has nothing to stop: it says so for the tools. */
+static void screen_lit(bool lit, void *ctx) {
+    (void)ctx;
+    printf("TEMPLATE_SCREEN %s\n", lit ? "on" : "off");
+}
+
 /** The code gone (its 60 s, a tap or a swipe on it, the side key): the screen may go off again. */
 static void code_hidden(yk_vc_hidden_t why, void *ctx) {
     (void)why, (void)ctx;
@@ -118,8 +117,8 @@ static void code_hidden(yk_vc_hidden_t why, void *ctx) {
 }
 
 /** The button: this app's page code (action 0, value 0); the Tikpal app opens the app's page when it scans it. Its
- *  number is app.json's voiceCode.number, built in. The screen would go off (30 s) before the code hides (60 s): kept on
- *  while it shows. */
+ *  number is app.json's voiceCode.number, built in. yaykit_app would put the screen out (30 s by default) before the
+ *  code hides (60 s): kept on while it shows. */
 static void on_code(lv_event_t *e) {
     (void)e;
     if (yk_vc_show(YK_VC_ACTION_PAGE, 0, &(yk_vc_show_opts_t){.on_hidden = code_hidden}) == ESP_OK)
@@ -208,6 +207,7 @@ void app_main(void) {
     // delay_tap: the first press of a double click (the app ring) is not a tap; a tap comes 0.45 s after its release.
     ESP_ERROR_CHECK(yk_key_init(&(yk_key_config_t){.delay_tap = true}));
     ESP_ERROR_CHECK(yk_app_on_key(on_key, NULL));
+    yk_app_on_screen(screen_lit, NULL);
     // 4. Yaykit Link: `yk info` and `yk cmd` over USB (BLE stays off until asked for).
     const yk_link_config_t link = {.board = "tikpal-r1", .app_slug = APP_SLUG, .app_version = APP_VERSION,
                                    .layout = "yaykit-v1", .idle_seconds = 90, .on_command = on_command};
@@ -233,8 +233,8 @@ void app_main(void) {
     lv_screen_load(screen);
     lv_refr_now(NULL);
     // The main firmware's settings through yaykit_app (0.1.13): the brightness (capped while the battery is low), and
-    // as needed yk_app_screen_off_s() for the screen-off, yk_app_volume() / yk_app_set_volume(), yk_app_english(). The
-    // battery guard (sleep when it runs out) comes with yk_app_start() and yk_app_ready() by itself.
+    // as needed yk_app_volume() / yk_app_set_volume(), yk_app_english(). The screen-off (kit 1.17) and the battery guard
+    // (sleep when it runs out) come with yk_app_start() and yk_app_ready() by themselves.
     board_brightness_set(yk_app_brightness());
     // The first time in this app: an arrow at the side key, 「双击：应用和回家」 (yk_hint, P24), until the app ring was
     // opened once. Any press takes it away (yaykit_app).

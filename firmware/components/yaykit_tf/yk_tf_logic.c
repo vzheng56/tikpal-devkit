@@ -99,18 +99,19 @@ static void rest_over(yk_tf_core_t *c) {
     c->fails = YK_TF_FAILS_MAX - 1;
 }
 
-yk_tf_go_t yk_tf_core_acquire(yk_tf_core_t *c, uint64_t now_ms, bool bluetooth, size_t internal_free) {
+static yk_tf_go_t take(yk_tf_core_t *c, uint64_t now_ms, bool bluetooth, size_t internal_free, bool look) {
+    const bool rests = c->resting && now_ms < c->rest_until_ms;
     if (c->ending) return YK_TF_NO_ENDING;
     if (c->pauses) return YK_TF_NO_PAUSED;
     if (bluetooth) return YK_TF_NO_BLUETOOTH;
-    if (c->resting && now_ms < c->rest_until_ms) return YK_TF_NO_RESTING;
+    if (rests && !(look && c->absent)) return YK_TF_NO_RESTING;
     if (c->mounted) {
         rest_over(c);
         c->refs++;
         return YK_TF_GO_HOLD;
     }
     if (internal_free < YK_TF_RAM_MOUNT) return YK_TF_NO_RAM;
-    rest_over(c);
+    if (!rests) rest_over(c);  // a look's: over once a card answers (yk_tf_core_answered)
     c->mounting = true;
     c->not_fat = false;
     c->lost = false;
@@ -118,6 +119,26 @@ yk_tf_go_t yk_tf_core_acquire(yk_tf_core_t *c, uint64_t now_ms, bool bluetooth, 
     c->restarts = 0;
     c->good = 0;
     return YK_TF_GO_MOUNT;
+}
+
+yk_tf_go_t yk_tf_core_acquire(yk_tf_core_t *c, uint64_t now_ms, bool bluetooth, size_t internal_free) {
+    return take(c, now_ms, bluetooth, internal_free, false);
+}
+
+yk_tf_go_t yk_tf_core_look(yk_tf_core_t *c, uint64_t now_ms, bool bluetooth, size_t internal_free) {
+    return take(c, now_ms, bluetooth, internal_free, true);
+}
+
+void yk_tf_core_missed(yk_tf_core_t *c, bool look, uint64_t now_ms) {
+    c->mounting = false;
+    c->absent = true;
+    if (!look || c->fails < YK_TF_FAILS_MAX - 1) yk_tf_core_fail(c, now_ms);
+}
+
+void yk_tf_core_answered(yk_tf_core_t *c) {
+    if (!c->absent) return;
+    c->absent = c->resting = false;
+    c->fails = 0;
 }
 
 void yk_tf_core_mounted(yk_tf_core_t *c, bool ok, uint64_t now_ms) {
@@ -185,7 +206,8 @@ yk_tf_state_t yk_tf_core_state(const yk_tf_core_t *c, uint64_t now_ms) {
 }
 
 void yk_tf_core_known(const yk_tf_core_t *c, uint64_t now_ms, uint32_t total_kb, uint32_t free_kb, yk_tf_known_t *out) {
-    *out = (yk_tf_known_t){.state = yk_tf_core_state(c, now_ms), .fails = c->fails, .opened = c->opened, .not_fat = c->not_fat};
+    *out = (yk_tf_known_t){.state = yk_tf_core_state(c, now_ms), .fails = c->fails, .opened = c->opened,
+                           .not_fat = c->not_fat, .absent = c->absent};
     if (!total_kb || free_kb > total_kb) return;
     out->total = (uint64_t)total_kb * 1024;
     out->used = (uint64_t)(total_kb - free_kb) * 1024;

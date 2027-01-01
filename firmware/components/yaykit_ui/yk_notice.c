@@ -3,7 +3,9 @@
 #include "yk_notice.h"
 
 #include <stdlib.h>
+#include <time.h>
 
+#include "board.h"
 #include "cjk_font.h"
 #include "yk_round.h"
 
@@ -84,4 +86,17 @@ void yk_notice_show(yk_notice_line_t *line, yk_notice_t notice, yk_yay_t *yay, y
     }
     lv_label_set_text(line->label, text);
     fade(line->label, LV_OPA_COVER);
+}
+
+// 点数周清 (yk_notice.h): when the points come back, in the zone the device's clock goes by.
+int yk_credits_zone_min(void) {
+    int minutes = 0;
+    return board_pref_tz_offset(&minutes) ? minutes : YK_CREDITS_ZONE_BEIJING;
+}
+
+const char *yk_notice_no_credits(const char *reset_at, bool english, char *out, size_t size) {
+    int wday = -1;
+    const yk_credits_back_t when =
+        yk_credits_back(yk_credits_reset_s(reset_at), (int64_t)time(NULL), yk_credits_zone_min(), &wday);
+    return yk_credits_back_words(when, wday, true, english, out, size);
 }

@@ -73,15 +73,24 @@ static void let_go(job_t *j) {
     heap_caps_free(j);
 }
 
-/** One request with the app's token, once more with a new one when it expired; the HTTP status, 0 for none. */
+static bool (*s_go_on)(void);  // NULL: always
+
+void yk_folder_net_set_go_on(bool (*go_on)(void)) { s_go_on = go_on; }
+
+/** One request with the app's token, once more with a new one when it expired; the HTTP status, 0 for none (stopped too,
+ *  yk_folder_net_set_go_on). */
 static int request(esp_http_client_method_t method, const char *path, const char *json, yk_http_response_t *res) {
+    const uint8_t *const body = (const uint8_t *)json;
+    const size_t len = json ? strlen(json) : 0;
+    const char *const type = json ? "application/json" : NULL;
     for (int attempt = 0; attempt < 2; attempt++) {
         char token[512];
         const char *code = NULL;
+        if (s_go_on && !s_go_on()) return 0;
         if (yk_account_token(token, sizeof(token), &code) != ESP_OK) return 0;
         if (yk_http_prepare(&code) != ESP_OK) return 0;
-        if (yk_http_send(method, path, token, json ? "application/json" : NULL, (const uint8_t *)json,
-                         json ? strlen(json) : 0, NET_TIMEOUT_MS, res) != ESP_OK)
+        if ((s_go_on ? yk_http_send_while(method, path, token, type, body, len, NET_TIMEOUT_MS, 0, s_go_on, res)
+                     : yk_http_send(method, path, token, type, body, len, NET_TIMEOUT_MS, res)) != ESP_OK)
             return 0;
         if (res->status != 401 || attempt) return res->status;
         code = yk_api_error_code(res->body);

@@ -63,9 +63,13 @@ const audio_codec_ctrl_if_t *audio_speaker_ctrl(void);
 #define AUDIO_MIC_GAIN_DB 30.0f /* the gain set up with: the board's telling gain (yaykit_audio yk_mic_board.h) */
 
 /* Sets the ES7210 up whole (its sample rate and format, powered, AUDIO_MIC_GAIN_DB), not listening. Once; again
- * returns ESP_OK. ESP_ERR_INVALID_STATE before audio_init*() or without an ES7210. */
+ * returns ESP_OK. ESP_ERR_INVALID_STATE before audio_init*() or without an ES7210. The transmit channel is left as
+ * audio_init*() made it, in the speaker's format (2 x 16 bits): that open, with the speaker closed, doubles its DMA
+ * (8 x 2,560 bytes instead of 8 x 1,280, see yaykit_speak's yk_speak_open_for_mic), and it is put back (2026-11-28). */
 esp_err_t audio_mic_setup(void);
-/* Listening on or off: the I2S receive channel only (its format, then on; or off). No register written. */
+/* Listening on or off: the I2S receive channel only (its format, then on; or off). No register written. On with the
+ * speaker closed, the transmit channel's DMA doubles as above, until the speaker's next open (yk_speak_mic,
+ * yk_speak_reclaim). */
 esp_err_t audio_mic_listen(bool on);
 bool      audio_mic_listening(void);
 /* The ES7210's gain on all four inputs. Written only when it is not the gain already set; while powered off, kept

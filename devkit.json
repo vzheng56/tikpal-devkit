@@ -1,15 +1,15 @@
 {
   "name": "tikpal-devkit",
-  "version": "1.16",
+  "version": "1.17",
   "yay": "0.3.1",
   "apiLevel": 7,
   "idf": {
     "version": "v5.5.5",
     "commit": "b774170ff46c393eeb5e495ea37936038d3f4f4f"
   },
-  "source": "a633d8184ebdd9f2d212df92c156d569ace1e841",
+  "source": "be6ef3e1bfd8c22a0d10edc53fddb78239d9b4e1",
   "firmware": {
-    "source": "7287344db925c827b34f1e6990da74cc80bdf338"
+    "source": "be6ef3e1bfd8c22a0d10edc53fddb78239d9b4e1"
   },
-  "date": "2026-12-04T16:31:34+08:00"
+  "date": "2027-01-01T13:24:34+08:00"
 }

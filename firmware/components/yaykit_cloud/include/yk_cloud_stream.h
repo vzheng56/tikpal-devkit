@@ -106,6 +106,7 @@ typedef struct {
 #define YK_CLOUD_STREAM_COMPLETE_STOPPABLE_MS 20000
 void yk_cloud_stream_set_stop(bool (*stop)(void));
 
+
 esp_err_t yk_cloud_stream_register(const yk_cloud_stream_t *file, yk_cloud_stream_state_t *out, const char **code);
 esp_err_t yk_cloud_stream_chunk(const char *id, int seq, const uint8_t *data, size_t len, const char sha256[65],
                                 const char **code);

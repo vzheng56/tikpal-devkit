@@ -7,6 +7,9 @@
 #include <stdint.h>
 
 #include "mbedtls/sha256.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"  // host tests say theirs with -D
+#endif
 
 #define YK_INST_SLOTS 3
 #define YK_INST_HOME_SLOT 0           // 位置 1: the main firmware
@@ -134,6 +137,33 @@ void yk_cache_keep_add(yk_cache_keep_t *keep, const char *sha256);
 #define YK_CACHE_BACKUP_SIGNATURE "backup"
 bool yk_cache_is_backup(const yk_cache_entry_t *e);
 
+// ---------------------------------------------------------------- a download cut short (Yay 0.3.9 「断了能续」)
+// A download into the cache that stops (a cancel, the network gone, a power cut) keeps where it got to: NVS
+// yk_pkgcache/partial, one at a time. The next download of that very image goes on from there, unless the cache has
+// listed anything since (it may lie over it) or the bytes there no longer hash to what they did.
+#define YK_PARTIAL_EVERY (64u * 1024u)  // kept at each multiple of this, and only there (a sector's start)
+typedef struct {
+    char slug[32];
+    char sha256[65];    // the image's
+    uint32_t size;
+    uint32_t offset;    // where in the cache it was going (a multiple of YK_INST_BLOCK)
+    uint32_t done;      // bytes there, a multiple of YK_PARTIAL_EVERY
+    uint32_t seq;       // the cache index's seq when it began
+    uint8_t prefix[32]; // the SHA-256 of its first `done` bytes
+} yk_partial_t;
+
+#define YK_PARTIAL_BLOB 152
+/** `p` into `out` (YK_PARTIAL_BLOB bytes). */
+void yk_partial_encode(const yk_partial_t *p, uint8_t out[YK_PARTIAL_BLOB]);
+/** False when it is not one (another length or version, a string not ended, done past size or off the grid). */
+bool yk_partial_decode(const uint8_t *in, size_t len, yk_partial_t *p);
+/** Where the download of `slug`'s image with this SHA-256 and `size`, placed at `at` in a cache index at `seq`, goes on
+ *  from: `p`'s done when it is that download, at that place, and nothing listed since; else 0. */
+uint32_t yk_partial_from(const yk_partial_t *p, const char *slug, const char *sha256, uint32_t size, int64_t at, uint32_t seq);
+/** The next point after `done` where it is kept. */
+uint32_t yk_partial_next(uint32_t done);
+
+
 #define YK_CACHE_NEVER (-1)  // larger than the whole region
 #define YK_CACHE_FULL (-2)   // fits only by dropping what `keep` holds
 
@@ -230,6 +260,22 @@ bool yk_inst_cancel(yk_inst_flags_t *f);
 /** The start of ③: false when a cancel came first (the install ends CANCELLED, the slot untouched). */
 bool yk_inst_begin_write(yk_inst_flags_t *f);
 
+// A wait for the network, in ① only: looked at afresh every slice, so that the key (「短按侧键取消」) ends it within one
+// (Yay 0.3.10: a wait of 20 or 30 s in one piece did not hear it, 三号机 12-24).
+#define YK_INST_WAIT_MS 250
+
+typedef enum {
+    YK_NET_WAIT,       // nothing yet: another slice
+    YK_NET_CANCELLED,  // asked to stop: before all else, the network back in the same slice or the time out in it too
+    YK_NET_WIFI,       // Wi-Fi joined
+    YK_NET_NONE,       // no network in all the time there was: NO_WIFI
+} yk_net_wait_t;
+yk_net_wait_t yk_inst_net_wait(bool cancel, bool wifi, uint32_t waited_ms, uint32_t limit_ms);
+
+/** How a download ends, `cancel` asked or not: the network's codes are CANCELLED when it was (it is not told as one that
+ *  failed: the platform and the App say those); any other code, and an image that came whole (NULL), as it is. */
+const char *yk_inst_download_end(const char *error, bool cancel);
+
 // ---------------------------------------------------------------- USB install (`install <slot> <size> <sha256>`)
 
 // Each chunk is answered with YK_ACK <bytes written>. An ACK the host never saw (the console's USB ring full while the
@@ -289,6 +335,17 @@ const char *yk_writer_check(yk_writer_t *w, const uint8_t sha256[32]);
 /** Head-last: writes the first sector, which makes the slot hold the app. */
 const char *yk_writer_commit_head(yk_writer_t *w);
 void yk_writer_end(yk_writer_t *w);
+
+/** A writer for an image whose first `done` bytes (a multiple of YK_INST_SECTOR, under `size`) are there already: they
+ *  are read back through `flash` into `buf` (YK_INST_SECTOR bytes) and hashed, `pace` (may be NULL) called after each
+ *  sector (a pause: 3 MB read back takes seconds), and writing goes on from `done`. `prefix`:
+ *  what those bytes must hash to (NULL: not checked). NULL, or TOO_LARGE, FLASH_ERROR, HASH_MISMATCH (begin again from
+ *  0 then: yk_writer_begin). Not head-last. Sectors past `done` are erased (or found blank) as they are reached, so what
+ *  an interrupted run left there is never written over. */
+const char *yk_writer_resume(yk_writer_t *w, const yk_flash_t *flash, uint32_t base, uint32_t size, uint32_t done,
+                             uint8_t *scratch, uint8_t *buf, const uint8_t prefix[32], void (*pace)(void));
+/** The SHA-256 of what has been written so far; the writer goes on. */
+void yk_writer_digest_so_far(const yk_writer_t *w, uint8_t out[32]);
 
 /** Reads `size` bytes at `base` back through `flash` (`buf`: YK_INST_SECTOR bytes) and checks their SHA-256: NULL,
  *  FLASH_ERROR or HASH_MISMATCH. Before the slot is written over, the backup is read back with it. */

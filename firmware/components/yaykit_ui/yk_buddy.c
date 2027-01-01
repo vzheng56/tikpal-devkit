@@ -55,14 +55,27 @@ static bool usable(yk_buddy_pack_t *out, const char *id) {
 
 bool yk_buddy_load_slot(const yk_buddy_slots_t *slots, int slot, yk_buddy_pack_t *out) {
     none(out, "NO_SLOT");
-    const esp_partition_t *p = partition();
-    if (!p || slot < 0 || slot >= YK_BUDDY_SLOTS || !slots->ok[slot]) return false;
-    const yk_buddy_head_t *h = &slots->head[slot];
-    out->bytes = heap_caps_malloc(h->size, MALLOC_CAP_SPIRAM);
-    if (!out->bytes) {
+    if (!partition() || slot < 0 || slot >= YK_BUDDY_SLOTS || !slots->ok[slot]) return false;
+    uint8_t *bytes = heap_caps_malloc(slots->head[slot].size, MALLOC_CAP_SPIRAM);
+    if (!bytes) {
         out->why = "NO_MEM";
         return false;
     }
+    const bool ok = yk_buddy_load_slot_into(slots, slot, bytes, slots->head[slot].size, out);
+    if (!ok) heap_caps_free(bytes);
+    return ok;
+}
+
+bool yk_buddy_load_slot_into(const yk_buddy_slots_t *slots, int slot, uint8_t *bytes, uint32_t room, yk_buddy_pack_t *out) {
+    none(out, "NO_SLOT");
+    const esp_partition_t *p = partition();
+    if (!p || slot < 0 || slot >= YK_BUDDY_SLOTS || !slots->ok[slot]) return false;
+    const yk_buddy_head_t *h = &slots->head[slot];
+    if (!bytes || h->size > room) {
+        out->why = "NO_MEM";
+        return false;
+    }
+    out->bytes = bytes;
     out->size = h->size;
     // A sector at a time: a flash read into PSRAM goes through a bounce buffer in internal RAM as big as the read.
     esp_err_t err = ESP_OK;
@@ -79,9 +92,7 @@ bool yk_buddy_load_slot(const yk_buddy_slots_t *slots, int slot, yk_buddy_pack_t
         out->why = NULL;
         return true;
     }
-    const char *why = out->why;
-    yk_buddy_pack_free(out);
-    out->why = why;
+    none(out, out->why);  // `bytes` stay the caller's
     return false;
 }
 
@@ -115,7 +126,9 @@ bool yk_buddy_load(int buddy, yk_buddy_pack_t *out) {
     uint32_t size = 0;
     if (!s_card(id, &bytes, &size, out->sha) || !bytes) {
         heap_caps_free(bytes);
-        none(out, "NOT_ON_CARD");  // or no card at all, Bluetooth on: the reader cannot tell them apart
+        // No memory for the slot's or the card's is said as it is. Else not there, or no card at all, Bluetooth on: the
+        // reader cannot tell those apart.
+        none(out, size || !strcmp(why, "NO_MEM") ? "NO_MEM" : "NOT_ON_CARD");
         return false;
     }
     out->bytes = bytes;

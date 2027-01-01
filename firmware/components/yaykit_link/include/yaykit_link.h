@@ -18,6 +18,9 @@
 #include <stdbool.h>
 #include "cJSON.h"
 #include "esp_err.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"  // host tests say theirs with -D
+#endif
 
 #ifdef __cplusplus
 extern "C" {

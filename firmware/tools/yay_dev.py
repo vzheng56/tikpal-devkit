@@ -25,6 +25,12 @@ erases anything. Opening the port may restart the device once; that changes no d
                                                           test plays the clip through the speaker)
   yay_dev.py pip-load <yay_pip.ykres>                    (Yay 0.1.18 development builds: Pip's place's file
                                                           over USB, checked, hung and written: no network needed)
+  yay_dev.py half-load <set folder>                      (Yay 0.3.8 development builds: a chest-up set as
+                                                          yay/tools/half_set.py cuts it, its set.json and pictures,
+                                                          into `models`' half area as development's own, written at
+                                                          the next rest; shown by `yay badge half home on` and
+                                                          `yay badge who half`)
+  yay_dev.py half-load <half.jpg> [<blink.jpg> x y w h]  (only ready and its closed-eye patch, the same way)
   yay_dev.py bridge [host:port] [seconds]                (main firmware, development builds, `yay server usb`:
                                                           the session over USB to mock-voice-server.ts)
   yay_dev.py run '<console line>' [seconds]
@@ -367,6 +373,46 @@ def cmd_pip_load(con, path):
     print(wait_for(con, 'YAY_PIP fetched', 10) or wait_for(con, 'YAY_PIP put commit', 2) or 'no answer to commit')
 
 
+HALF_ORDER = ('ready', 'blink.ready', 'listening', 'blink.listening', 'speaking', 'blink.speaking', 'greet',
+              'blink.greet', 'mouth.slight', 'mouth.open')
+
+
+def cmd_half_load(con, rest):
+    """A chest-up set (R-001: 466 x 466 baseline JPEGs, ready 96 KB at most, the other three 64 KB; patches in 16 px
+    steps) into a development Yay over USB (`yay badge half put`): what the platform sends with buddy.set's half and
+    half.poses / half.mouth (开发文档 2.4, 2.5), before it does. The device keeps it as development's own, never the
+    owner's own buddy. A folder: yay/tools/half_set.py's (set.json); a picture: ready alone, with its blink and box."""
+    files = []  # (name, bytes, box)
+    if os.path.isdir(rest[0]):
+        meta = json.load(open(os.path.join(rest[0], 'set.json')))['files']
+        for name in HALF_ORDER:
+            if name in meta:
+                f = meta[name]
+                box = (f['x'], f['y'], f['w'], f['h']) if f.get('w') else None
+                files.append((name, open(os.path.join(rest[0], f['file']), 'rb').read(), box))
+    else:
+        files.append(('ready', open(rest[0], 'rb').read(), None))
+        if len(rest) >= 6:
+            files.append(('blink.ready', open(rest[1], 'rb').read(), tuple(int(v) for v in rest[2:6])))
+    con.s.reset_input_buffer()
+    send(con, 'yay badge half put begin')
+    if not wait_for(con, 'YAY_HALF put begin', 5):
+        sys.exit('no answer to `yay badge half put` (a development build of Yay 0.3.8 or later?)')
+    step = 1536
+    for name, data, box in files:
+        send(con, f'yay badge half put file {name} {len(data)}' + (' %d %d %d %d' % box if box else ''))
+        if not wait_for(con, f'YAY_HALF put file {name} bytes={len(data)} ok=1', 5):
+            sys.exit(f'{name}: not taken (its size, its box on the 16 px grid?)')
+        for at in range(0, len(data), step):
+            piece = base64.b64encode(data[at:at + step]).decode()
+            send(con, f'yay badge half put {at} {piece}')
+            if not wait_for(con, f'YAY_HALF put at={at + len(data[at:at + step])}', 5):
+                sys.exit(f'{name}: stopped at byte {at}')
+        print(f'{name}: {len(data)} bytes')
+    send(con, 'yay badge half put commit')
+    print(wait_for(con, 'YAY_HALF put commit', 5) or 'no answer to commit')
+
+
 def cmd_firstword(con, trials, how='full', out=None):
     """Runs `yay firstword` and prints its lines; with out, saves the last trial's recording."""
     con.s.reset_input_buffer()
@@ -520,6 +566,8 @@ def main():
         cmd_clip(con, rest[0])
     elif cmd == 'pip-load':
         cmd_pip_load(con, rest[0])
+    elif cmd == 'half-load':
+        cmd_half_load(con, rest)
     elif cmd == 'firstword':
         cmd_firstword(con, rest[0] if rest else '20', rest[1] if len(rest) > 1 else 'full',
                       rest[2] if len(rest) > 2 else None)

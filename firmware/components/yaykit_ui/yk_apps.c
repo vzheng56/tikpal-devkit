@@ -36,12 +36,16 @@ typedef struct {
     bool settings;               // 「设置」: a gear
     bool update;                 // a newer version (0.1.12): a coral dot on the upper right
     bool phone;                  // its 应用码 (voice-code handoff 2.1②): the phone mark on the upper right
+    bool waiting;                // no icon, and it is on its way (Yay 0.3.10): a circle turns round the first character
+    bool stand_in;               // `icon` is the fallback's: yk_apps_show() asks for the app's own again
     const lv_image_dsc_t *icon;  // the caller's, or `own`
-    lv_image_dsc_t own;          // from the catalog: RGB565A8 in PSRAM, already dimmed when not installed
+    lv_image_dsc_t own;          // the catalog's or fallback's: RGB565A8 in PSRAM, dimmed already when not installed
 } sat_t;
 
 static bool s_home_update;  // yk_apps_home_update(): kept across opens (`s` is cleared at each)
 static bool s_has_figure;    // yk_apps_figure() gave a pack (s_words->figure)
+static const lv_image_dsc_t *s_head;  // yk_apps_head(): the buddy's chest-up picture for the middle, the caller's; NULL none
+static bool s_head_only;              // ... and no whole buddy without it
 
 /** What only an open ring or yk_apps_figure() needs, in PSRAM, made the first time and kept: the internal RAM is short
  *  (the pairing page leaves some boards 1-3 KB), and nothing here is drawn often enough to want it. */
@@ -50,6 +54,8 @@ typedef struct {
     uint8_t lines[YK_APPS_MAX];
     char label[2][24];              // the middle's own words, while it is pressed: Tikpal, 回到 Tikpal
     uint8_t label_lines;
+    char note[2][64];               // yk_apps_note()'s line for the middle: one line or two
+    uint8_t note_lines;
     yk_figure_t figure;             // yk_apps_figure()'s copy of the buddy's pack (its bytes are the caller's)
 } words_t;
 static words_t *s_words;
@@ -60,6 +66,8 @@ static words_t *words(void) {
 }
 static yk_apps_guard_t s_guard;  // yk_apps_set_guard()
 static void *s_guard_ctx;
+static yk_apps_icon_fallback_t s_icon_fb;  // yk_apps_set_icon_fallback()
+static void *s_icon_fb_ctx;
 
 static struct {
     lv_obj_t *root;
@@ -89,6 +97,11 @@ static struct {
     char result[32];
     int64_t opened_us;
     int frames;
+    bool noted;        // the middle says s_words->note in the buddy's place (yk_apps_note)
+    int note_ms;       // ... for this long from note_t0, the ring at rest; 0 until the caller's next
+    uint32_t note_t0;
+    uint8_t waits;     // the places with a circle turning: bit i for place i
+    int16_t spin_at;   // where their arcs were last drawn (yk_apps_spin)
 } s;
 
 static yk_apps_stats_t s_stats;
@@ -301,6 +314,30 @@ void yk_draw_words(lv_layer_t *layer, int n, const char *const lines[], const lv
     }
 }
 
+/** The turning circle of a place whose icon is on its way: a quarter of one, sage. */
+static void draw_spin(lv_layer_t *layer, int cx, int cy, float k, lv_opa_t opa) {
+    lv_draw_arc_dsc_t a;
+    lv_draw_arc_dsc_init(&a);
+    a.center.x = cx;
+    a.center.y = cy;
+    a.radius = (uint16_t)lroundf(YK_APPS_SPIN_R * k);
+    a.width = YK_APPS_SPIN_W;
+    a.start_angle = s.spin_at;
+    a.end_angle = s.spin_at + YK_APPS_SPIN_DEG;
+    a.rounded = 1;
+    a.color = lv_color_hex(YK_SAGE);
+    a.opa = opa;
+    lv_draw_arc(layer, &a);
+}
+
+/** What the arc at `at` degrees of place i covers. */
+static lv_area_t spin_area(int i, int at) {
+    lv_area_t a;
+    lv_draw_arc_get_area(s.pose[i + 1].cx, s.pose[i + 1].cy, YK_APPS_SPIN_R, at, at + YK_APPS_SPIN_DEG, YK_APPS_SPIN_W, true, &a);
+    lv_area_increase(&a, 1, 1);
+    return a;
+}
+
 static void draw_sat(lv_layer_t *layer, int i) {
     const yk_apps_pose_t *p = &s.pose[i + 1];
     if (p->opa <= LV_OPA_MIN) return;
@@ -321,12 +358,14 @@ static void draw_sat(lv_layer_t *layer, int i) {
         d.src = t->icon;
         d.scale_x = d.scale_y = (uint16_t)lroundf(256 * km);  // the ring's motion, not a press: no scaled copy each frame
         d.pivot.x = YK_CATALOG_ICON / 2, d.pivot.y = YK_CATALOG_ICON / 2;
-        // the catalog's icons are dimmed already; the caller's are dimmed here
+        // the ring's own (the catalog's, the fallback's) are dimmed already; the caller's are dimmed here
         d.opa = local || t->icon == &t->own ? p->opa : (lv_opa_t)(p->opa * YK_APPS_DIM_OPA / 255);
         const lv_area_t a = {p->cx - YK_CATALOG_ICON / 2, p->cy - YK_CATALOG_ICON / 2, p->cx + YK_CATALOG_ICON / 2 - 1,
                              p->cy + YK_CATALOG_ICON / 2 - 1};
         lv_draw_image(layer, &d, &a);
     } else if (t->first[0] && s.first_font) {
+        // Its icon on its way (0.3.10): a circle turns round the first character, the ring at rest
+        if (t->waiting && !s.moving) draw_spin(layer, p->cx, p->cy, km, p->opa);
         const int h = lv_font_get_line_height(s.first_font);
         const lv_area_t a = {p->cx - YK_RINGS_SAT_R, p->cy - h / 2, p->cx + YK_RINGS_SAT_R - 1, p->cy - h / 2 + h - 1};
         yk_draw_text(layer, t->first, s.first_font, local ? YK_INK : yk_rim_mix(YK_INK, YK_PANEL, YK_APPS_DIM_OPA),
@@ -354,6 +393,23 @@ static void draw_sat(lv_layer_t *layer, int i) {
     }
 }
 
+/** The middle's chest-up buddy (yk_apps_head), as the apps' icons are drawn: on the disc, under the ring and the dot. */
+static void draw_head(lv_layer_t *layer, const yk_apps_pose_t *p, float k) {
+    const int w = (int)s_head->header.w, h = (int)s_head->header.h;
+    lv_draw_image_dsc_t d;
+    lv_draw_image_dsc_init(&d);
+    d.src = s_head;
+    d.scale_x = d.scale_y = (uint16_t)lroundf(256 * k);
+    d.pivot.x = w / 2, d.pivot.y = h / 2;
+    d.opa = p->opa;
+    const lv_area_t a = {p->cx - w / 2, p->cy - h / 2, p->cx - w / 2 + w - 1, p->cy - h / 2 + h - 1};
+    lv_draw_image(layer, &d, &a);
+}
+
+/** The middle says words, and has no buddy: neither Yay nor the chest-up picture. What is under the finger, the ring at
+ *  rest; or yk_apps_note()'s line, from the opening on (0.3.10): the buddy does not come up for a moment first. */
+static bool middle_says(void) { return (!s.moving && s.said >= 0) || (s.noted && !s.closing); }
+
 static void draw_cb(lv_event_t *e) {
     lv_layer_t *layer = lv_event_get_layer(e);
     s.press_drawn = true;
@@ -366,6 +422,7 @@ static void draw_cb(lv_event_t *e) {
     if (p->opa <= LV_OPA_MIN || !yk_reaches(layer, &s.drawn[0])) return;
     const float k = k_of(p);
     yk_draw_disc(layer, p->cx, p->cy, YK_RINGS_CENTER_R * k, YK_PANEL, p->opa);
+    if (s_head && !middle_says()) draw_head(layer, p, k);
     if (s.home) yk_draw_in_use(layer, p->cx, p->cy, YK_RINGS_CENTER_R, k, p->opa);
     if (s_home_update) {  // Tikpal has a newer version (the main firmware's)
         int x, y;
@@ -374,9 +431,15 @@ static void draw_cb(lv_event_t *e) {
         yk_draw_disc(layer, x, y, edge, YK_PAPER, p->opa);
         yk_draw_disc(layer, x, y, r, YK_CORAL, p->opa);
     }
-    // Pressed (the ring at rest): what is under the finger says its name here, in place of Yay.
-    if (s.moving || s.said < 0) return;  // Yay is a child: drawn over this
+    // Pressed (the ring at rest): what is under the finger says its name here, in place of Yay; else yk_apps_note()'s.
+    if (s.moving || (s.said < 0 && !s.noted)) return;  // Yay is a child: drawn over this
     if (!s_words) return;  // no memory for the words: the middle stays as it is
+    if (s.said < 0) {
+        const char *note[2] = {s_words->note[0], s_words->note[1]};
+        yk_draw_words(layer, s_words->note_lines, note, (const lv_font_t *const[2]){s.font, s.font},
+                      (const uint32_t[2]){YK_INK, YK_INK}, p->opa);
+        return;
+    }
     const sat_t *t = s.said > 0 ? &s.sat[s.said - 1] : NULL;
     const words_t *w = s_words;
     const int i = t ? s.said - 1 : 0;
@@ -408,9 +471,9 @@ static bool apply(const yk_apps_pose_t pose[YK_APPS_MAX + 1]) {
         const float k = k_of(&s.pose[0]);
         yk_yay_size(s.yay, (int)lroundf(YK_RINGS_FIGURE * k));
         yk_yay_move(s.yay, s.pose[0].cx, s.pose[0].cy);
-        // Gone while the middle says what is under the finger. Only when it changes: LVGL repaints an object whenever
-        // a style is set, the same value or not (a press's every frame repainted Yay's square, 0.1.18).
-        const uint8_t opa = !s.moving && s.said >= 0 ? LV_OPA_TRANSP : s.pose[0].opa;
+        // Gone while the middle says something. Only when it changes: LVGL repaints an object whenever a style is set,
+        // the same value or not (a press's every frame repainted Yay's square, 0.1.18).
+        const uint8_t opa = middle_says() ? LV_OPA_TRANSP : s.pose[0].opa;
         if (opa != s.yay_opa) {
             s.yay_opa = opa;
             lv_obj_set_style_opa(yk_yay_obj(s.yay), opa, 0);
@@ -418,6 +481,9 @@ static bool apply(const yk_apps_pose_t pose[YK_APPS_MAX + 1]) {
     }
     return any;
 }
+
+/** How often the timer looks while the ring is at rest: a step of the circles (0.3.10), else as ever. */
+static uint32_t rest_ms(void) { return s.waits ? YK_APPS_SPIN_MS : IDLE_CHECK_MS; }
 
 /** The press as it is now (yk_rings_pressed): a place under the finger grows and says its name in the middle, the
  *  others dim; the middle says its own words. Called on every touch event and from the timer while the ring is at
@@ -454,7 +520,7 @@ static void press_update(void) {
     if (s.said != s.pressed) {
         s.said = s.pressed;
         const lv_area_t words = yk_rings_words_area();  // not the whole middle (its disc and ring stay as they are)
-        lv_obj_invalidate_area(s.root, &words);
+        lv_obj_invalidate_area(s.root, s_head ? &s.drawn[0] : &words);  // (the chest-up picture fills it)
         apply(s.pose);  // Yay's opacity: LVGL repaints its square
         s.press_t0 = now;  // the pressed place grows from now
         s.press_drawn = false;
@@ -466,8 +532,32 @@ static void press_update(void) {
     if (apply(pose)) s.press_drawn = false;  // nothing to draw: the next step at once
     if (still) {
         s.press_moving = false;
-        lv_timer_set_period(s.timer, IDLE_CHECK_MS);
+        lv_timer_set_period(s.timer, rest_ms());
     }
+}
+
+/** The circles a step on (0.3.10): only the boxes of the two arcs, the one drawn and the next, of each place that has
+ *  one, every YK_APPS_SPIN_MS. */
+static void spin(void) {
+    const int at = yk_apps_spin(lv_tick_get());
+    if (!s.waits || at == s.spin_at) return;
+    for (int i = 0; i < s.L.n; i++) {
+        if (!(s.waits & (1u << i))) continue;
+        const lv_area_t was = spin_area(i, s.spin_at), is = spin_area(i, at);
+        lv_obj_invalidate_area(s.root, &was);
+        lv_obj_invalidate_area(s.root, &is);
+    }
+    s.spin_at = (int16_t)at;
+}
+
+/** The middle's words anew: yk_apps_note()'s line came or went (while the ring still opens too: the middle may be at its
+ *  place already, repainted by nothing else, and the chest-up picture would stay out). */
+static void note_drawn(void) {
+    if (s.said < 0) {
+        const lv_area_t words = yk_rings_words_area();
+        lv_obj_invalidate_area(s.root, s_head ? &s.drawn[0] : &words);  // (the chest-up picture fills it, as above)
+    }
+    apply(s.pose);  // Yay's opacity
 }
 
 static void finish(void);
@@ -508,12 +598,19 @@ static void tick(lv_timer_t *t) {
         }
         s_stats.open_ms = (int)((esp_timer_get_time() - s.opened_us) / 1000);
         s_stats.frames = s.frames;
-        lv_timer_set_period(t, IDLE_CHECK_MS);
+        lv_timer_set_period(t, rest_ms());
+        s.note_t0 = lv_tick_get();  // yk_apps_note()'s time counts from here
+        if (s.noted) note_drawn();
         press_update();  // a finger that went down while it opened
     } else if (lv_tick_elaps(s.last_input) >= YK_APPS_IDLE_MS) {
         start_close(true, NULL, 0, 0);
     } else {
+        if (s.noted && s.note_ms && lv_tick_elaps(s.note_t0) >= (uint32_t)s.note_ms) {
+            s.noted = false;  // its time is over: Yay again
+            note_drawn();
+        }
         press_update();
+        spin();
     }
 }
 
@@ -608,19 +705,32 @@ static int name_lines(const char *name, char *l1, char *l2, size_t size) {
     return name[0] ? 1 : 0;
 }
 
-/** The entry's icon as RGB565A8 in PSRAM (raw: a scratch buffer big enough for any format). */
-static const lv_image_dsc_t *catalog_icon(sat_t *t, const yk_catalog_entry_t *e, uint8_t *raw) {
+/** A catalog entry's icon pixels (yk_apps_catalog_px_t), read into the scratch buffer *ctx: made the first time, big
+ *  enough for any format, freed by yk_apps_open(). */
+static const uint8_t *catalog_px(const yk_catalog_entry_t *e, void *ctx) {
+    uint8_t **raw = ctx;
     const size_t bytes = yk_catalog_icon_bytes(e->icon_format);
-    if (!bytes || !raw || yk_catalog_icon(e, raw, bytes) != ESP_OK) return NULL;
-    uint8_t *px = heap_caps_malloc(YK_ICON_RGB565A8_BYTES, MALLOC_CAP_SPIRAM);
-    if (!px) return NULL;
-    yk_icon_rgb565a8(e->icon_format, raw, e->icon_color, t->installed || t->cached ? LV_OPA_COVER : YK_APPS_DIM_OPA, px);
-    t->own = (lv_image_dsc_t){
+    if (!bytes) return NULL;
+    if (!*raw) *raw = heap_caps_malloc(yk_catalog_icon_bytes(YK_ICON_ARGB8888), MALLOC_CAP_SPIRAM);
+    return *raw && yk_catalog_icon(e, *raw, bytes) == ESP_OK ? *raw : NULL;
+}
+
+static lv_image_dsc_t icon_dsc(const uint8_t *rgb565a8) {
+    return (lv_image_dsc_t){
         .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565A8, .w = YK_CATALOG_ICON,
                    .h = YK_CATALOG_ICON, .stride = YK_CATALOG_ICON * 2},
         .data_size = YK_ICON_RGB565A8_BYTES,
-        .data = px,
+        .data = rgb565a8,
     };
+}
+
+/** The place's own icon from the catalog's or the fallback's pixels: RGB565A8 in PSRAM, dimmed when on neither the
+ *  device nor the package cache. */
+static const lv_image_dsc_t *own_icon(sat_t *t, const yk_apps_icon_px_t *src) {
+    uint8_t *px = heap_caps_malloc(YK_ICON_RGB565A8_BYTES, MALLOC_CAP_SPIRAM);
+    if (!px) return NULL;
+    yk_icon_rgb565a8(src->format, src->px, src->color, t->installed || t->cached ? LV_OPA_COVER : YK_APPS_DIM_OPA, px);
+    t->own = icon_dsc(px);
     return &t->own;
 }
 
@@ -634,13 +744,126 @@ void yk_apps_figure(const struct yk_figure *figure) {
     if (s.yay && !yk_yay_figure(s.yay, s_has_figure ? &s_words->figure : NULL)) yk_yay_figure(s.yay, NULL);
 }
 
+/** The middle's Yay as it should be now: none while its chest-up picture is drawn, or there is nothing whole to draw. */
+static void middle_yay(void) {
+    const bool want = !s_head && !s_head_only;
+    if (!want && s.yay) {
+        yk_yay_delete(s.yay);
+        s.yay = NULL;
+    }
+    if (!want || s.yay) return;
+    // On the middle's colour, its square inside the disc (r 75 against a 104 px square: corners at 74): a buddy's pack
+    // draws on opaque paper only. (0.1.17's was transparent: a 100 px square on r 56 stood out past it, seen 10-22.)
+    // In an extension the user's buddy when the app already read its pack, else Pip: opening the ring never reads one.
+    s.yay = yk_yay_create_kept(s.root, (int)lroundf(YK_RINGS_FIGURE * k_of(&s.pose[0])), s.pose[0].cx, s.pose[0].cy, YK_PANEL);
+    if (s.yay && s_has_figure && !yk_yay_figure(s.yay, &s_words->figure)) yk_yay_figure(s.yay, NULL);  // else Pip
+    s.yay_opa = middle_says() ? LV_OPA_TRANSP : s.pose[0].opa;
+    if (s.yay) lv_obj_set_style_opa(yk_yay_obj(s.yay), s.yay_opa, 0);
+}
+
+void yk_apps_head(const lv_image_dsc_t *head, bool only) {
+    if (head == s_head && only == s_head_only) return;
+    s_head = head;
+    s_head_only = only;
+    if (!s.root) return;
+    middle_yay();
+    lv_obj_invalidate_area(s.root, &s.drawn[0]);
+}
+
 void yk_apps_set_guard(yk_apps_guard_t guard, void *ctx) {
     s_guard = guard;
     s_guard_ctx = ctx;
 }
 
+void yk_apps_set_icon_fallback(yk_apps_icon_fallback_t fn, void *ctx) {
+    s_icon_fb = fn;
+    s_icon_fb_ctx = ctx;
+}
+
 static void teardown(void) {
     if (s.root) lv_obj_delete(s.root);  // on_delete clears `s`
+}
+
+/** The shared catalog and the pixels read from it, for the places being filled. */
+typedef struct {
+    yk_catalog_t *cat;  // PSRAM; NULL: none
+    bool have;
+    uint8_t *raw;       // catalog_px()'s scratch
+    int fallbacks;      // icons from the caller's fallback (yk_apps_set_icon_fallback)
+} fill_t;
+
+static void fill_begin(fill_t *f) {
+    *f = (fill_t){.cat = heap_caps_malloc(sizeof(*f->cat), MALLOC_CAP_SPIRAM)};
+    f->have = f->cat && yk_catalog_read(f->cat) == ESP_OK;
+}
+
+static void fill_end(fill_t *f) {
+    heap_caps_free(f->raw);
+    heap_caps_free(f->cat);
+}
+
+/** Place i as `it` says: its slug, its marks, its name for the middle, its icon; `was` (yk_apps_show(), NULL none): the
+ *  same app's place before, whose own icon it takes over when that is still the one. */
+static void fill(int i, const yk_apps_item_t *it, sat_t *was, fill_t *f) {
+    sat_t *t = &s.sat[i];
+    words_t *w = s_words;
+    const bool en = yk_ui_is_english();
+    snprintf(t->slug, sizeof(t->slug), "%s", it->slug ? it->slug : "");
+    t->more = !strcmp(t->slug, YK_APPS_MORE);
+    t->settings = !strcmp(t->slug, YK_APPS_SETTINGS);
+    t->installed = it->installed;
+    t->cached = it->cached;
+    t->update = it->update && !t->more;
+    t->phone = it->phone && !t->more && !t->settings;
+    const yk_catalog_entry_t *e = f->have && !t->more && !t->settings ? yk_catalog_find(f->cat, t->slug) : NULL;
+    const char *name = it->name          ? it->name
+                     : t->more           ? (yk_word_in(en, YK_STR_YAYKIT_SETTINGS_MORE))
+                     : t->settings       ? (yk_word_in(en, YK_STR_YAYKIT_APPS_SETTINGS))
+                     : e && e->name[0]   ? e->name
+                                         : t->slug;
+    if (w) w->lines[i] = (uint8_t)name_lines(name, w->name[i][0], w->name[i][1], sizeof(w->name[i][0]));
+    if (!t->more && !t->settings) yk_first_char(name, t->first);
+    const bool local = t->installed || t->cached;
+    if (it->px && !t->more && !t->settings) {  // the caller's in colour (0.3.10), the ring's from here on
+        if (!local) yk_icon_dim(it->px, YK_APPS_DIM_OPA);
+        t->own = icon_dsc(it->px);
+        t->icon = &t->own;
+        return;
+    }
+    heap_caps_free(it->px);
+    if (was && was->icon == &was->own && !was->stand_in && (was->installed || was->cached) == local) {
+        t->own = was->own;
+        t->icon = &t->own;
+        was->own.data = NULL;
+        return;
+    }
+    // The item's own icon, else the catalog's, else the fallback's (0.3.3), else the first character.
+    const yk_apps_icon_fallback_t fb = it->waiting ? NULL : s_icon_fb;  // no stand-in for one on its way
+    yk_apps_icon_px_t src;
+    switch (yk_apps_icon_source(t->slug, t->more || t->settings, it->icon != NULL, e, catalog_px, &f->raw, fb,
+                                s_icon_fb_ctx, &src)) {
+    case YK_APPS_ICON_ITEM: t->icon = it->icon; break;
+    case YK_APPS_ICON_CATALOG:
+        if ((t->icon = own_icon(t, &src)) != NULL) s_stats.icons_cached++;
+        break;
+    case YK_APPS_ICON_FALLBACK:
+        if ((t->icon = own_icon(t, &src)) != NULL) f->fallbacks++, t->stand_in = true;
+        break;
+    default: t->icon = NULL; break;
+    }
+    t->waiting = it->waiting && !t->icon && !t->more && !t->settings;
+}
+
+/** The places laid out for `items`, and which of them have a circle turning. */
+static void lay_out(const yk_apps_item_t *items, int n) {
+    int slots[YK_APPS_MAX];
+    yk_apps_item_slots(items, n, slots);
+    yk_apps_layout_at(n, slots, &s.L);
+    s.waits = 0;
+    for (int i = 0; i < n; i++) {
+        s.L.sat[i].phone = s.sat[i].phone && !s.sat[i].update;
+        if (s.sat[i].waiting) s.waits |= (uint8_t)(1u << i);
+    }
 }
 
 bool yk_apps_open(lv_obj_t *parent, const yk_apps_item_t *items, int n, const char *current, yk_apps_cb_t cb,
@@ -659,6 +882,7 @@ bool yk_apps_open(lv_obj_t *parent, const yk_apps_item_t *items, int n, const ch
     s.line_h = s.font ? lv_font_get_line_height(s.font) : YK_RINGS_NAME_PX + 8;
     s.home = current && !strcmp(current, YK_APPS_HOME);
     s.pressed = s.said = -1;
+    s.spin_at = (int16_t)yk_apps_spin(lv_tick_get());
     words_t *w = words();  // the names for the middle (NULL: none said there)
     if (w) {
         memset(w->name, 0, sizeof(w->name));
@@ -668,44 +892,19 @@ bool yk_apps_open(lv_obj_t *parent, const yk_apps_item_t *items, int n, const ch
     }
 
     // The catalog (names and icons), read now and let go when the icons are made.
-    yk_catalog_t *cat = heap_caps_malloc(sizeof(*cat), MALLOC_CAP_SPIRAM);
-    const bool have_cat = cat && yk_catalog_read(cat) == ESP_OK;
-    uint8_t *raw = NULL;
     const int64_t t_icons = esp_timer_get_time();
-    int slots[YK_APPS_MAX];
-    yk_apps_item_slots(items, n, slots);
+    fill_t f;
+    fill_begin(&f);
+    const bool have_cat = f.have;
     for (int i = 0; i < n; i++) {
-        sat_t *t = &s.sat[i];
-        snprintf(t->slug, sizeof(t->slug), "%s", items[i].slug ? items[i].slug : "");
-        t->more = !strcmp(t->slug, YK_APPS_MORE);
-        t->settings = !strcmp(t->slug, YK_APPS_SETTINGS);
-        t->installed = items[i].installed;
-        t->cached = items[i].cached;
-        t->update = items[i].update && !t->more;
-        t->phone = items[i].phone && !t->more && !t->settings;
-        t->current = current && !strcmp(t->slug, current);
-        const yk_catalog_entry_t *e = have_cat && !t->more && !t->settings ? yk_catalog_find(cat, t->slug) : NULL;
-        const char *name = items[i].name ? items[i].name
-                         : t->more        ? (yk_word_in(en, YK_STR_YAYKIT_SETTINGS_MORE))
-                         : t->settings    ? (yk_word_in(en, YK_STR_YAYKIT_APPS_SETTINGS))
-                         : e && e->name[0] ? e->name
-                                           : t->slug;
-        if (w) w->lines[i] = (uint8_t)name_lines(name, w->name[i][0], w->name[i][1], sizeof(w->name[i][0]));
-        if (!t->more && !t->settings) yk_first_char(name, t->first);
-        t->icon = t->more || t->settings ? NULL : items[i].icon;
-        if (!t->icon && e && e->icon_format != YK_ICON_NONE) {
-            if (!raw) raw = heap_caps_malloc(yk_catalog_icon_bytes(YK_ICON_ARGB8888), MALLOC_CAP_SPIRAM);
-            t->icon = catalog_icon(t, e, raw);
-            if (t->icon) s_stats.icons_cached++;
-        }
+        fill(i, &items[i], NULL, &f);
+        s.sat[i].current = current && !strcmp(s.sat[i].slug, current);
     }
-    heap_caps_free(raw);
-    heap_caps_free(cat);
+    fill_end(&f);
     s_stats.icons_ms = (int)((esp_timer_get_time() - t_icons) / 1000);
     const char *label = s.home ? "Tikpal" : yk_word_in(en, YK_STR_YAYKIT_APPS_BACK_TO_TIKPAL);
     if (w) w->label_lines = (uint8_t)name_lines(label, w->label[0], w->label[1], sizeof(w->label[0]));
-    yk_apps_layout_at(n, slots, &s.L);
-    for (int i = 0; i < n; i++) s.L.sat[i].phone = s.sat[i].phone && !s.sat[i].update;
+    lay_out(items, n);
 
     // The paper over everything, one object; Yay in the middle.
     lv_obj_t *root = lv_obj_create(parent);
@@ -727,22 +926,84 @@ bool yk_apps_open(lv_obj_t *parent, const yk_apps_item_t *items, int n, const ch
     s.root = root;
     yk_apps_frame(&s.L, 0, false, s.pose);
     for (int e = 0; e <= s.L.n; e++) s.drawn[e] = element_area(e, &s.pose[e]);
-    // On the middle's colour, its square inside the disc (r 75 against a 104 px square: corners at 74): a buddy's pack
-    // draws on opaque paper only. (0.1.17's was transparent: a 100 px square on r 56 stood out past it, seen 10-22.)
-    // In an extension the user's buddy when the app already read its pack, else Pip: opening the ring never reads one.
-    s.yay = yk_yay_create_kept(root, (int)lroundf(YK_RINGS_FIGURE * k_of(&s.pose[0])), YK_CX, YK_CY, YK_PANEL);
-    if (s.yay && s_has_figure && !yk_yay_figure(s.yay, &s_words->figure)) yk_yay_figure(s.yay, NULL);  // else Pip
-    if (s.yay) lv_obj_set_style_opa(yk_yay_obj(s.yay), s.yay_opa = s.pose[0].opa, 0);
+    middle_yay();
     s.timer = lv_timer_create(tick, FRAME_MS, NULL);
     s.t0 = s.last_input = lv_tick_get();
     s.moving = true;
     s.opened_us = t_start;
     s_stats.setup_ms = (int)((esp_timer_get_time() - t_start) / 1000);
-    ESP_LOGI(TAG, "open: %d apps, catalog %s, %d icons from it, setup %d ms", n, have_cat ? "yes" : "none",
-             s_stats.icons_cached, s_stats.setup_ms);
+    ESP_LOGI(TAG, "open: %d apps, catalog %s, %d icons from it, %d from the fallback, setup %d ms", n,
+             have_cat ? "yes" : "none", s_stats.icons_cached, f.fallbacks, s_stats.setup_ms);
     yk_hint_hide();
     yk_hint_note(YK_HINT_EV_RING_OPENED);
     return true;
+}
+
+bool yk_apps_settled(void) {
+    return s.root && !s.moving && !s.closing && s.pressed < 0 && s.said < 0 && !s.press_moving;
+}
+
+/** Whether a place looks another way than it did. */
+static bool looks_new(const sat_t *a, const sat_t *b) {
+    return strcmp(a->slug, b->slug) || a->installed != b->installed || a->cached != b->cached || a->update != b->update ||
+           a->phone != b->phone || a->waiting != b->waiting || strcmp(a->first, b->first) || !a->icon != !b->icon ||
+           (a->icon && a->own.data != b->own.data);
+}
+
+bool yk_apps_show(const yk_apps_item_t *items, int n) {
+    if (!yk_apps_settled() || !items || n < 0) return false;
+    if (n > YK_APPS_MAX) n = YK_APPS_MAX;
+    sat_t *was = heap_caps_malloc(2 * sizeof(s.sat), MALLOC_CAP_SPIRAM), *before = was + YK_APPS_MAX;
+    if (!was) return false;
+    memcpy(was, s.sat, sizeof(s.sat));
+    for (int k = 0; k < YK_APPS_MAX; k++)  // an own icon's descriptor is in its place: it moved with it
+        if (was[k].icon == &s.sat[k].own) was[k].icon = &was[k].own;
+    memcpy(before, was, sizeof(s.sat));
+    const int had = s.L.n;
+    memset(s.sat, 0, sizeof(s.sat));
+    fill_t f;
+    fill_begin(&f);
+    bool same = n == had;  // the same apps at the same places: only those that look another way are repainted
+    for (int i = 0; i < n; i++) {
+        sat_t *old = NULL;
+        for (int k = 0; k < had && items[i].slug; k++)
+            if (!strcmp(was[k].slug, items[i].slug)) old = &was[k];
+        fill(i, &items[i], old, &f);
+        s.sat[i].current = old && old->current;
+        same = same && !strcmp(s.sat[i].slug, was[i].slug);
+    }
+    fill_end(&f);
+    lay_out(items, n);
+    yk_apps_frame(&s.L, YK_APPS_OPEN_MS, false, s.pose);  // each at its place at once
+    for (int e = 0; e <= n; e++) s.drawn[e] = element_area(e, &s.pose[e]);
+    if (!same) {
+        lv_obj_invalidate(s.root);
+    } else {
+        for (int i = 0; i < n; i++)
+            if (looks_new(&s.sat[i], &before[i])) lv_obj_invalidate_area(s.root, &s.drawn[i + 1]);
+    }
+    for (int k = 0; k < YK_APPS_MAX; k++) heap_caps_free((void *)was[k].own.data);  // those not taken over
+    heap_caps_free(was);
+    lv_timer_set_period(s.timer, rest_ms());
+    ESP_LOGI(TAG, "show: %d apps (%d before), waiting %02x, %s", n, had, s.waits, same ? "in place" : "laid out again");
+    return true;
+}
+
+void yk_apps_note(const char *text, int ms) {
+    words_t *w = s.root && !s.closing ? words() : NULL;
+    if (!w) return;
+    char line[2][sizeof(w->note[0])] = {"", ""};
+    const char *nl = text ? strchr(text, '\n') : NULL;
+    int n = nl ? 2 : 0;  // broken where its words say (the string table: test_words_fit.c holds each half to the room)
+    if (nl) snprintf(line[0], sizeof(line[0]), "%.*s", (int)(nl - text), text), snprintf(line[1], sizeof(line[1]), "%s", nl + 1);
+    else if (text && text[0]) n = name_lines(text, line[0], line[1], sizeof(line[0]));
+    if (n && s.noted && n == w->note_lines && !strcmp(line[0], w->note[0]) && !strcmp(line[1], w->note[1])) return;
+    if (!n && !s.noted) return;
+    if (n) memcpy(w->note, line, sizeof(w->note)), w->note_lines = (uint8_t)n;
+    s.noted = n > 0;
+    s.note_ms = ms > 0 ? ms : 0;
+    s.note_t0 = lv_tick_get();
+    note_drawn();
 }
 
 void yk_apps_close(bool animated) {

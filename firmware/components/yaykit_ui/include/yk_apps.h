@@ -24,8 +24,10 @@
 // finger moving no more than 10 px and held under 1.5 s; down on one and up on another, or a slow drag, does nothing.
 //
 // Objects exist only while it is open (one drawing object and Yay); icons are made in PSRAM when it opens and freed
-// when it closes. Where an item gives no icon, the shared app catalog (yk_catalog.h) is asked; without one the
-// name's first character stands in. Opening counts for the hint arrow's rules (yk_hint.h).
+// when it closes. Where an item gives no icon, the shared app catalog (yk_catalog.h) is asked, then the caller's
+// fallback (yk_apps_set_icon_fallback(), Yay 0.3.3); without one the name's first character stands in, a circle turning
+// round it while its icon is on its way (`waiting`, Yay 0.3.10), and yk_apps_show() puts the icon there as it comes.
+// Opening counts for the hint arrow's rules (yk_hint.h).
 //
 // What a tap does is the caller's (open the app, go home, install): this only reports it. Call under board_lock()
 // (or from LVGL callbacks).
@@ -63,6 +65,15 @@ typedef struct {
     // scan); never with `update`. yaykit_app set it on the extension's own place when its app.json had voiceCode;
     // since 0.1.14 the ring only switches apps (docs/delivery/2026-11-02-system-pulldown.md 8) and nothing sets it.
     bool phone;
+    // Yay 0.3.10 (用户 12-22), added last as the two above; the main firmware's, an extension's ring leaves both unset
+    // and is as before.
+    // `px`: its icon in colour, 64 x 64 RGB565A8 (12,288 bytes: the colours, then the alpha) made by heap_caps_malloc(),
+    // before `icon` and the catalog's: one just fetched, or the card's, that the catalog has not. yk_apps_open() and
+    // yk_apps_show() take it when they return true (the ring's to dim and to free); on false it is still the caller's.
+    // `waiting`: no icon, and it is on its way: a circle turns round the first character till yk_apps_show() brings it.
+    // The first character alone, still, when it is false; with an icon it is not looked at.
+    uint8_t *px;
+    bool waiting;
 } yk_apps_item_t;
 
 /** An installed app, from yaykit_app's slot table: its slug and when it was last used (Unix ms; 0 unknown). */
@@ -78,7 +89,9 @@ typedef struct {
 int yk_apps_pick(const yk_apps_slot_t *installed, int n, const yk_catalog_t *cat, yk_apps_item_t *out, int max);
 /** The ring with 「更多」 (app-ecosystem.md 4.5): up to YK_APPS_RING_APPS apps, those on the device first (in a slot,
  *  the most recently used first; then `cached`: the package cache's slugs, most recently used first), then the
- *  catalog's that are on neither, in its order; then 「更多」 (YK_APPS_MORE), always, last. Apps only and 「更多」: no
+ *  catalog's that are on neither, in its order; then 「更多」 (YK_APPS_MORE), always, last. Since Yay 0.3.3 a `cached`
+ *  one `cat` does not list is left out (yk_apps_listed; the card keeps more than the store's 8): Yay passes the
+ *  store's list once fetched that start, NULL before (then every one, as before). Apps only and 「更多」: no
  *  「设置」 since 0.1.14 (system-pulldown.md 2; 0.1.6 to 0.1.13 put YK_APPS_SETTINGS after it). `cached` may be NULL. At
  *  most `max` items, 「更多」 included. Yay, empty slugs and repeats are skipped. Pure. */
 int yk_apps_pick_ring(const yk_apps_slot_t *installed, int n, const char *const cached[], int nc,
@@ -98,11 +111,35 @@ typedef void (*yk_apps_cb_t)(const char *slug, void *ctx);
  *  The items are copied. Already open: closes that one at once (no callback) and opens anew. */
 bool yk_apps_open(lv_obj_t *parent, const yk_apps_item_t *items, int n, const char *current, yk_apps_cb_t cb,
                   void *ctx);
+/** The open ring, at rest, no finger on a place: yk_apps_show() would go. Under board_lock(). */
+bool yk_apps_settled(void);
+/** The open ring shows `items` from now on (Yay 0.3.10: an icon came, the card was read), as yk_apps_open() takes them:
+ *  the same apps at the same places, only those that look another way are repainted; other apps, laid out again at once,
+ *  without a motion. An icon a place already has stays (not read again). Its time without a touch goes on, and so does
+ *  yk_apps_note()'s line. False: not now (no ring open, moving, a finger on a place): nothing changed, nothing taken; ask
+ *  again a moment later. Under board_lock(), on LVGL's task as yk_apps_open() (it measures the names). */
+bool yk_apps_show(const yk_apps_item_t *items, int n);
+/** The open ring's middle says `text` in the buddy's place, where a pressed app's name goes (one line or two: broken
+ *  at its \n, else at a space when there is one): for `ms` once the ring is at rest, or, 0, until told otherwise; NULL or "": the buddy
+ *  again. A name under the finger comes before it. The same words again change nothing, their time neither. Gone with the
+ *  ring. Under board_lock(), on LVGL's task. */
+void yk_apps_note(const char *text, int ms);
 /** Asked before a tap on the open ring does anything (the first setup teaches the swipe on the real ring and nothing there
  *  may open): `slug` as the callback would get it; true keeps the ring open and the tap goes nowhere. NULL, the default:
  *  every tap goes as ever. Only added: an app that does not set it sees no change. Called on LVGL's task. */
 typedef bool (*yk_apps_guard_t)(const char *slug, void *ctx);
 void yk_apps_set_guard(yk_apps_guard_t guard, void *ctx);
+
+/** Asked for an app's icon where the shared catalog gives none (Yay 0.3.3, B-038: the catalog holds only what the store
+ *  lists now, and an app on the device that it does not list drew its first character): `slug`'s 64 x 64 A8 (4096
+ *  bytes of coverage, YK_CATALOG_ICON square) with its colour in *color (0xRRGGBB; YK_INK unless set), or NULL: the
+ *  first character, as before. The order is the item's own `icon`, the catalog's, this, the first character; 「更多」
+ *  and 「设置」 never ask. The ring makes its own copy of the pixels before yk_apps_open() returns (RGB565A8 in PSRAM,
+ *  dimmed as a catalog icon is, freed when it closes), so they need last only that long. Called inside yk_apps_open(),
+ *  on its task: quick, no LVGL, no flash writes. NULL, the default: the ring as before. Only added (YK_API_LEVEL
+ *  stays): an app that does not set it, as no extension does, sees no change. It stays for the next opens. */
+typedef const uint8_t *(*yk_apps_icon_fallback_t)(const char *slug, uint32_t *color, void *ctx);
+void yk_apps_set_icon_fallback(yk_apps_icon_fallback_t fn, void *ctx);
 
 /** The main firmware's (0.1.14, BOSS-2 11-02): Tikpal itself has a newer version, and the middle carries the apps'
  *  coral update dot on its disc's upper right (as `update` on an app: the main firmware fills it, an extension's ring
@@ -115,6 +152,13 @@ void yk_apps_home_update(bool on);
  *  its place). Under board_lock(). */
 struct yk_figure;
 void yk_apps_figure(const struct yk_figure *figure);
+/** Yay 0.3.10, 大头先到 (the main firmware's: an extension's ring never knows, and is as before): the middle draws this
+ *  picture of the buddy, its chest-up one (a round RGB565A8, about 2 * YK_RINGS_CENTER_R px each way), in place of the
+ *  whole buddy, on the open ring at once and on every ring from now on; NULL: the whole one again. `only`: there is no
+ *  whole one to draw (its pack has not come): with no picture either the middle is empty, never Pip. The picture is the
+ *  caller's and stays as it is until another call took its place (NULL first, to change what the same one points at; its
+ *  cache, lv_image_cache_drop, the caller's too). Under board_lock(). */
+void yk_apps_head(const lv_image_dsc_t *head, bool only);
 /** Closes it without a callback: folding back in 180 ms (`animated`) or at once. Nothing when it is closed. */
 void yk_apps_close(bool animated);
 /** Open, or still folding back. */

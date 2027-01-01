@@ -166,7 +166,8 @@ static void who(page_t *p) {
     yk_catalog_t *cat = heap_caps_calloc(1, sizeof(*cat), MALLOC_CAP_SPIRAM);
     const yk_catalog_entry_t *e = cat && yk_catalog_read(cat) == ESP_OK ? yk_catalog_find(cat, slug) : NULL;
     snprintf(p->name, sizeof(p->name), "%s", e && e->name[0] ? e->name : yk_app_display_name(slug));
-    p->color = e && e->icon_format == YK_ICON_A8 && e->icon_color ? e->icon_color : YK_PANEL;
+    // Any icon's colour: Yay 0.3.3 writes icon_color on its ARGB8888 entries too (B-038, BOSS-2 7343422434)
+    p->color = e && e->icon_format != YK_ICON_NONE && e->icon_color ? e->icon_color : YK_PANEL;
     heap_caps_free(cat);
     // The first character, whole: UTF-8's lead byte says how long it is.
     const unsigned char c = (unsigned char)p->name[0];

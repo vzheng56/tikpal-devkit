@@ -36,7 +36,8 @@ typedef struct {
 } yk_buddy_pack_t;
 
 /** The card's side: the newest pack of `id` on the card, read whole into PSRAM (`*bytes`, the caller's, freed with
- *  heap_caps_free) and checked against the sha256 it was stored with, given in `sha`. False: none, no card, Bluetooth on.
+ *  heap_caps_free) and checked against the sha256 it was stored with, given in `sha`. False: none, no card, Bluetooth on;
+ *  with `*size` set and no `*bytes`, it is there and there is no memory for so much (yk_buddy_load's why: NO_MEM).
  *  Called on the task that called yk_buddy_load, which therefore has the stack the card needs (4 KB). */
 typedef bool (*yk_buddy_card_fn)(const char *id, uint8_t **bytes, uint32_t *size, uint8_t sha[32]);
 /** Yay 0.1.18 registers yay_tf.c's at start. NULL: no card. */
@@ -48,6 +49,9 @@ bool yk_buddy_slots_read(yk_buddy_slots_t *out);
 /** The pack in `slot` (as `slots` says it is), whole: read a sector at a time into PSRAM, against its head's sha256, its
  *  table read and its figure the head's buddy. */
 bool yk_buddy_load_slot(const yk_buddy_slots_t *slots, int slot, yk_buddy_pack_t *out);
+/** ... into `bytes`, the caller's own PSRAM with `room` for it (NULL, or too little: why NO_MEM), which stays the caller's
+ *  whatever comes of it: out->bytes is `bytes` when it reads, NULL when not. */
+bool yk_buddy_load_slot_into(const yk_buddy_slots_t *slots, int slot, uint8_t *bytes, uint32_t room, yk_buddy_pack_t *out);
 
 /** `buddy`'s pack: the newest slot holding it, else the card, else none (out->why says why; Pip is always none). Not on
  *  the LVGL task, where a card's second would stall the screen: false there, why LVGL_TASK. */

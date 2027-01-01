@@ -23,6 +23,8 @@
 | 带启动参数打开能直接进对应页面（有 `launch.params` 的应用） | 日志 |
 | 离开前写了结果（`yk_app_set_result_summary`），回到主固件时伙伴念的那句是人话 | 回到主固件时的截图 |
 | 没用掉的按住（又没有自己的对话）出「回到主屏幕说？」（开发包 1.10 起，不写伙伴的名字）；用掉的不出 | — |
+| 熄屏（开发包 1.17 起，[app-guide.md](app-guide.md#熄屏)）：放着不动到主固件的息屏时间会熄，黑着屏点屏没反应，短按侧键只点亮；主界面短按息屏用 `yk_app_screen_off()`；不直接调 `board_display_sleep()`、`board_display_wake()`、不把亮度设 0，自己管屏的设了 `own_screen` | 日志，`./kit check` 的输出 |
+| `yk_app_keep_screen_on(true)`、`yk_app_keep_awake(true)` 只在真在做事时开着，做完、出错、离开都关掉（[审核规则 F-07](review-rules.md)）；黑着屏放声音、计时的开了 `yk_app_keep_awake` | 日志 |
 
 ## 规矩
 

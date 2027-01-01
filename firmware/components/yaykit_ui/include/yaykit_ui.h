@@ -5,6 +5,7 @@
 #include "lvgl.h"
 #include "yk_theme.h"
 // v2 (extension platform P11): the round-screen spec's pieces, each in its own header.
+#include "yk_band.h"        // a band of the screen as the boxes to redraw (an animated ring)
 #include "yk_caption.h"     // subtitles laid out by the circle
 #include "yk_notice.h"      // the same notices everywhere
 #include "yk_rim.h"         // the rim, eight boxes

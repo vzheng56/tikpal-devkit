@@ -424,6 +424,18 @@ bool yk_inst_begin_write(yk_inst_flags_t *f) {
     return true;
 }
 
+yk_net_wait_t yk_inst_net_wait(bool cancel, bool wifi, uint32_t waited_ms, uint32_t limit_ms) {
+    if (cancel) return YK_NET_CANCELLED;
+    if (wifi) return YK_NET_WIFI;
+    return waited_ms >= limit_ms ? YK_NET_NONE : YK_NET_WAIT;
+}
+
+const char *yk_inst_download_end(const char *error, bool cancel) {
+    if (!cancel || !error) return error;
+    const bool network = !strcmp(error, "NO_WIFI") || !strcmp(error, "DOWNLOAD_FAILED") || !strcmp(error, "NOT_FOUND");
+    return network ? "CANCELLED" : error;
+}
+
 // ---------------------------------------------------------------- USB install
 
 yk_inst_usb_t yk_inst_usb_quiet(uint32_t quiet_ms, uint32_t got, uint32_t acked, uint32_t since_ack_ms) {
@@ -530,6 +542,33 @@ void yk_writer_end(yk_writer_t *w) {
     w->started = false;
 }
 
+const char *yk_writer_resume(yk_writer_t *w, const yk_flash_t *flash, uint32_t base, uint32_t size, uint32_t done,
+                             uint8_t *scratch, uint8_t *buf, const uint8_t prefix[32], void (*pace)(void)) {
+    const char *error = yk_writer_begin(w, flash, base, size, NULL, scratch);
+    if (error) return error;
+    if (done % YK_INST_SECTOR || done >= size) return "TOO_LARGE";
+    for (uint32_t at = 0; at < done; at += YK_INST_SECTOR) {
+        if (w->flash.read(w->flash.ctx, base + at, buf, YK_INST_SECTOR)) return "FLASH_ERROR";
+        mbedtls_sha256_update(&w->sha, buf, YK_INST_SECTOR);
+        if (pace) pace();
+    }
+    if (prefix) {
+        uint8_t digest[32];
+        yk_writer_digest_so_far(w, digest);
+        if (memcmp(digest, prefix, 32)) return "HASH_MISMATCH";
+    }
+    w->written = w->erased = done;  // what lies past it: as a fresh writer's, erased once reached unless blank
+    return NULL;
+}
+
+void yk_writer_digest_so_far(const yk_writer_t *w, uint8_t out[32]) {
+    mbedtls_sha256_context copy;
+    mbedtls_sha256_init(&copy);
+    mbedtls_sha256_clone(&copy, &w->sha);
+    mbedtls_sha256_finish(&copy, out);
+    mbedtls_sha256_free(&copy);
+}
+
 const char *yk_inst_verify(const yk_flash_t *flash, uint32_t base, uint32_t size, const uint8_t sha256[32], uint8_t *buf) {
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
@@ -545,3 +584,46 @@ const char *yk_inst_verify(const yk_flash_t *flash, uint32_t base, uint32_t size
     mbedtls_sha256_free(&sha);
     return error ? error : memcmp(digest, sha256, 32) ? "HASH_MISMATCH" : NULL;
 }
+
+// ---------------------------------------------------------------- a download cut short
+
+#define PARTIAL_VERSION 1
+
+// version; slug (32, 0-ended); sha256 (65, 0-ended); size, offset, done, seq; prefix (32); 2 spare
+void yk_partial_encode(const yk_partial_t *p, uint8_t out[YK_PARTIAL_BLOB]) {
+    memset(out, 0, YK_PARTIAL_BLOB);
+    out[0] = PARTIAL_VERSION;
+    copy((char *)out + 1, 32, p->slug);
+    copy((char *)out + 33, 65, p->sha256);
+    put32(out + 98, p->size);
+    put32(out + 102, p->offset);
+    put32(out + 106, p->done);
+    put32(out + 110, p->seq);
+    memcpy(out + 114, p->prefix, 32);
+}
+
+bool yk_partial_decode(const uint8_t *in, size_t len, yk_partial_t *p) {
+    if (!in || len != YK_PARTIAL_BLOB || in[0] != PARTIAL_VERSION || in[32] || in[97]) return false;
+    yk_partial_t k = {0};
+    memcpy(k.slug, in + 1, 32);
+    memcpy(k.sha256, in + 33, 65);
+    k.size = get32(in + 98);
+    k.offset = get32(in + 102);
+    k.done = get32(in + 106);
+    k.seq = get32(in + 110);
+    memcpy(k.prefix, in + 114, 32);
+    if (!k.slug[0] || strlen(k.sha256) != 64 || k.done >= k.size || k.done % YK_PARTIAL_EVERY || k.offset % YK_INST_BLOCK)
+        return false;
+    *p = k;
+    return true;
+}
+
+uint32_t yk_partial_from(const yk_partial_t *p, const char *slug, const char *sha256, uint32_t size, int64_t at, uint32_t seq) {
+    if (!p || !p->done || !slug || !sha256 || strcmp(p->slug, slug) || strcmp(p->sha256, sha256) || p->size != size)
+        return 0;
+    if (at < 0 || (uint32_t)at != p->offset || seq != p->seq) return 0;
+    return p->done < size ? p->done : 0;
+}
+
+uint32_t yk_partial_next(uint32_t done) { return (done / YK_PARTIAL_EVERY + 1) * YK_PARTIAL_EVERY; }
+

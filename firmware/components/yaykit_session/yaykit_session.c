@@ -24,6 +24,7 @@
 #include "mbedtls/ssl.h"
 #include "sdkconfig.h"
 #include "yk_conn_drop.h"
+#include "yk_conn_pong.h"
 #include "yk_conn_timing.h"
 #include "yk_ticket.h"
 #include "yk_voice_consent.h"
@@ -49,6 +50,8 @@ uint8_t yk_wifi_last_reason(void) __attribute__((weak));
 
 static const char *TAG = "yk_session";
 
+#define OWN_WS (!S.usb)
+
 #define TOKEN_MAX 1024
 #define FRAME_MAX (YK_PROTO_HEADER + 1276)
 #define TEXT_MAX 16384  // the longest text frame taken (stt text is at most 2000 characters)
@@ -62,8 +65,19 @@ static const char *TAG = "yk_session";
 #define IP_WAIT_MAX_MS 20000
 
 // BIT_PEER_CLOSE: the server's close frame came (yk_session_close waits for it); BIT_GONE: the client said the
-// connection went (BIT_DOWN is the task's, which clears it).
-enum { BIT_UP = 1, BIT_DOWN = 2, BIT_KICK = 4, BIT_REAUTH = 8, BIT_PEER_CLOSE = 16, BIT_GONE = 32, BIT_VOICE = 64 };
+// connection went (BIT_DOWN is the task's, which clears it). BIT_PONG: a PONG came; BIT_QUICK: yk_session_quick_pong()
+// was called (the task looks at both while up).
+enum {
+    BIT_UP = 1,
+    BIT_DOWN = 2,
+    BIT_KICK = 4,
+    BIT_REAUTH = 8,
+    BIT_PEER_CLOSE = 16,
+    BIT_GONE = 32,
+    BIT_VOICE = 64,
+    BIT_PONG = 128,
+    BIT_QUICK = 256,
+};
 
 static struct {
     yk_session_config_t cfg;
@@ -97,6 +111,11 @@ static struct {
     volatile int seen_close;   // the server's close code, 0 none
     volatile int seen_tls;     // esp-tls's last error, 0 none
     volatile bool seen_pong, seen_handshake;
+    // Quick PONG (yk_conn_pong.h): what yk_session_quick_pong() asked for (any task); the PONGs as the session's task
+    // counts them (its own); pong_dropped: this drop was quick PONG's (from the drop until the next try).
+    volatile bool quick_want;
+    yk_pong_t pong;
+    volatile bool pong_dropped;
 } S;
 
 const char *yk_session_state_name(yk_session_state_t s) {
@@ -468,6 +487,10 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
                 got_text(S.text, S.text_len);
                 S.text_len = 0;
             }
+        } else if (e->op_code == 0xA) {
+            // A PONG: the client passes control frames up (propagate_control_frames, on its own transport and on
+            // tls_make's). The session's task counts it (quick PONG, yk_conn_pong.h).
+            xEventGroupSetBits(S.events, BIT_PONG);
         } else if (e->op_code == 0x8) {
             if (e->data_len >= 2) {
                 const int code = ((uint8_t)e->data_ptr[0] << 8) | (uint8_t)e->data_ptr[1];
@@ -510,8 +533,8 @@ static void ws_connect(void) {
         .uri = S.cfg.url,
         .headers = headers,
         .crt_bundle_attach = bundle_attach,
-        .ping_interval_sec = 20,
-        .pingpong_timeout_sec = 45,  // nothing back for 45 s: drop and reconnect (4.1)
+        .ping_interval_sec = YK_PONG_PING_S,        // 20 s; quick: 5 s from the session's task (pong_look)
+        .pingpong_timeout_sec = YK_PONG_TIMEOUT_S,  // nothing back for 45 s: drop and reconnect (4.1); quick: our 10 s
         .disable_auto_reconnect = true,
         .network_timeout_ms = 10000,
         // Its two buffers are malloc()'d: at 2 KB internal RAM for as long as the session is up; Yay asks for more than
@@ -594,14 +617,18 @@ static void reauth(void) {
 
 /** What this connection's end looked like, classified (and the Wi-Fi's reason, -1 none). */
 static yk_drop_cause_t drop_cause(bool wait_timeout, int *wifi_reason) {
-    const yk_drop_seen_t seen = {.ip = have_ip(), .close_code = S.seen_close, .pong_timeout = S.seen_pong,
+    // Quick PONG's drop is the report's timeout (the contract has its six words): pings, nothing back in time.
+    const yk_drop_seen_t seen = {.ip = have_ip(), .close_code = S.seen_close, .pong_timeout = S.seen_pong || S.pong_dropped,
                                  .wait_timeout = wait_timeout, .handshake = S.seen_handshake, .tls_error = S.seen_tls};
     const int r = yk_wifi_last_reason ? yk_wifi_last_reason() : 0;
     *wifi_reason = r > 0 ? r : -1;
     return yk_drop_classify(&seen);
 }
 
-static void drop_seen_reset(void) { S.seen_close = 0, S.seen_tls = 0, S.seen_pong = false, S.seen_handshake = false; }
+static void drop_seen_reset(void) {
+    S.seen_close = 0, S.seen_tls = 0, S.seen_pong = false, S.seen_handshake = false;
+    S.pong_dropped = false;
+}
 
 static int64_t clock_s(void) {
     struct timeval tv;
@@ -616,7 +643,12 @@ static void drop_went(void) {
     xSemaphoreTake(S.drop_lock, portMAX_DELAY);
     yk_drop_went(&S.drop, c, reason, S.seen_close, esp_timer_get_time() / 1000, clock_s());
     xSemaphoreGive(S.drop_lock);
-    printf("YAY_NET drop cause=%s wifi_reason=%d close=%d\n", yk_drop_cause_word(c), reason, S.seen_close);
+    // Quick PONG's has its own word on the serial line, told apart from the client's 45 s (net=: the report's).
+    if (S.pong_dropped)
+        printf("YAY_NET drop cause=pong_quick net=%s wifi_reason=%d close=%d\n", yk_drop_cause_word(c), reason,
+               S.seen_close);
+    else
+        printf("YAY_NET drop cause=%s wifi_reason=%d close=%d\n", yk_drop_cause_word(c), reason, S.seen_close);
 }
 static void drop_try(yk_drop_cause_t failed, int reason) {
     xSemaphoreTake(S.drop_lock, portMAX_DELAY);
@@ -649,6 +681,56 @@ void yk_session_drop_taken(uint32_t n) {
     xSemaphoreGive(S.drop_lock);
 }
 
+// ---------------------------------------------------------------- quick PONG (Yay 0.3.3, yk_conn_pong.h)
+
+static int64_t pong_now_ms(void) { return esp_timer_get_time() / 1000; }
+
+/** Quick on or off as asked, for the connection up: its client's PING set to match. True when it changed. */
+static bool pong_apply(int64_t now) {
+    if (!yk_pong_set(&S.pong, S.quick_want, now)) return false;
+    const int ping_s = yk_pong_ping_s(&S.pong);
+    const esp_err_t err = esp_websocket_client_set_ping_interval_sec(S.ws, (size_t)ping_s);
+    printf("YAY_NET pong quick=%d ping_s=%d wait_ms=%d%s\n", S.pong.quick, ping_s, (int)yk_pong_timeout_ms(&S.pong),
+           err == ESP_OK ? "" : " set=failed");
+    return true;
+}
+
+/** Up (hello sent): counted from now, quick as asked. The session's task. */
+static void pong_up(void) {
+    if (!OWN_WS) return;  // no WebSocket of this connection's own to PING on
+    const int64_t now = pong_now_ms();
+    yk_pong_up(&S.pong, now);
+    pong_apply(now);
+}
+
+/** The up loop's look, after a wait that gave `got`: a PONG that came, quick turned on or off, and whether it stalled.
+ *  True: quick and no PONG in 10 s, dropped now (as after any drop: back-off, reconnect, hello). */
+static bool pong_look(EventBits_t got) {
+    if (!OWN_WS) return false;
+    const int64_t now = pong_now_ms();
+    if (got & BIT_PONG) yk_pong_got(&S.pong, now);
+    pong_apply(now);
+    if (!yk_pong_stalled(&S.pong, now)) return false;
+    printf("YAY_NET pong_quick stalled no_pong_ms=%lld\n", (long long)(now - S.pong.since_ms));
+    S.pong_dropped = true;
+    return true;
+}
+
+/** How long the up loop may wait: until quick's 10 s would be up, else no end (as before quick PONG). */
+static TickType_t pong_wait(void) {
+    const int64_t ms = !OWN_WS ? -1 : yk_pong_wait_ms(&S.pong, pong_now_ms());
+    return ms < 0 ? portMAX_DELAY : pdMS_TO_TICKS(ms) + 1;  // a tick more: never a turn early for rounding down
+}
+
+void yk_session_quick_pong(bool on) {
+    if (S.quick_want == on) return;
+    S.quick_want = on;
+    if (S.events && !S.usb) xEventGroupSetBits(S.events, BIT_QUICK);
+}
+
+bool yk_session_quick_pong_dropped(void) { return S.pong_dropped; }
+
+
 // ---------------------------------------------------------------- the task
 
 static void session_task(void *arg) {
@@ -658,7 +740,7 @@ static void session_task(void *arg) {
         xEventGroupClearBits(S.events, BIT_UP | BIT_DOWN);
         if (S.usb && S.usb_peer) xEventGroupSetBits(S.events, BIT_UP);  // a `ys c` that came during the back-off
         if (S.hold) continue;  // held just now: no connection while the phone link needs the memory
-        if (!S.usb && !have_ip()) {
+        if (OWN_WS && !have_ip()) {
             // A start or an app switch: Wi-Fi is still joining. The address's event (on_ip) wakes this at once.
             const int64_t t0 = esp_timer_get_time();
             printf("YAY_NET session waits_ip\n");
@@ -683,13 +765,17 @@ static void session_task(void *arg) {
             if (!S.usb) stage("hello_sent");
             if (S.state == YK_SESSION_UP) {
                 if (!S.usb) drop_back();
+                pong_up();
                 for (;;) {
-                    const EventBits_t got =
-                        xEventGroupWaitBits(S.events, BIT_DOWN | BIT_REAUTH | BIT_VOICE, pdTRUE, pdFALSE, portMAX_DELAY);
+                    // Quick PONG on: no longer than until its 10 s are up; off, no end, as ever.
+                    const EventBits_t got = xEventGroupWaitBits(
+                        S.events, BIT_DOWN | BIT_REAUTH | BIT_VOICE | BIT_PONG | BIT_QUICK, pdTRUE, pdFALSE, pong_wait());
                     if (got & BIT_VOICE) yk_voice_consent_save();  // this task's stack is internal: NVS
                     if (got & BIT_REAUTH) reauth();
                     if (got & BIT_DOWN) break;
+                    if (pong_look(got)) break;  // stalled: dropped as if the client had (YAY_NET drop cause=pong_quick)
                 }
+                yk_pong_down(&S.pong);
                 // Down from up: every KICK left while it was up is stale (a hold let go, an address: up waits only for
                 // DOWN and REAUTH), and would end the back-off at once (0.1.22, 新四号机 09:31 and ④: retry_ms=830,
                 // connecting 2-4 ms after the drop, ahead of Yay's https_first and note hold, 38,475). Cleared: the

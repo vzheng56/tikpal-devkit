@@ -41,8 +41,9 @@ int yk_buddy_from_id(const char *id);
 
 // ---------------------------------------------------------------- the slots
 
-// `models` is 3 MB: the speech models at its start (626,015 bytes), from 1 MB on two slots of 640 KB, 64 KB aligned, then
-// Pip's place from 0x240000 (Yay 0.1.18 4.2: never written over by a slot). Each slot starts with a 4 KB sector for its
+// `models` is 3 MB: the speech models at its start (626,015 bytes, kept under 0xA0000), the own buddy's chest-up pictures
+// from 0xA0000 (R-001, yay/main/yay_half.h, 384 KB; 0.3.5's one photo from 0xE0000), from 1 MB on two slots of 640 KB, 64 KB aligned, then Pip's
+// place from 0x240000 (Yay 0.1.18 4.2: never written over by a slot). Each slot starts with a 4 KB sector for its
 // head, the pack after it. Little-endian:
 //   0 "YKBP"   4 format (1)   5..7 0   8 seq u32   12 id[16], NUL-padded   28 size u32   32 sha256[32]
 //   64 CRC-32 (IEEE) of bytes 0..63   68.. 0xFF

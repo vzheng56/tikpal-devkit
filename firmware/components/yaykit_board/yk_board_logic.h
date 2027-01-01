@@ -23,10 +23,11 @@ int yk_board_battery_mv(uint8_t reg14, uint8_t reg15);
 // A rough level from the voltage, 0..100. The cell is a high-voltage one (LiHV: 3.85 V nominal, charged to 4.4 V; the
 // factory, 11-24). What the screen calls empty and full is the factory's of 11-26: the regulator takes the cell down to
 // 3V3, so 3.45 V is 0 %; the charge ends at about 4.3 V and not always the same, so 4.20 V and up is 100 % (the cell's
-// 4.4 V would leave a full one at 90-odd). Between them the LiHV curve of 0.3 (#3194) stretched over the two ends
-// (new % = (old % - 3) / 85 x 100): 2 % at 3.55 V, 5 % 3.60 V, 10 % 3.67 V, 15 % 3.705 V, 55 % 3.88 V. Rough on purpose
-// until a bench discharge (`yay battery log`) gives the middle; the voltage reads high while charging
-// (YK_BOARD_CHARGE_RISE_MV).
+// 4.4 V would leave a full one at 90-odd). Between them, from 3.60 to 3.88 V, the bench's discharge of 11-27 (one device
+// at rest, 9 h 46 min from full to its power-off, the time taken as the charge, on the 4.20 V = 100 % scale:
+// docs/delivery/battery-data, tools/battery_curve.py): 2 % at 3.55 V, 5 % 3.61 V, 10 % 3.64 V, 15 % 3.675 V, 20 %
+// 3.71 V, 61 % 3.88 V; over 3.88 V the 11-26 points (0.3's curve stretched over the two ends), within 2 of it. Rough:
+// one device, at rest; the voltage reads high while charging (YK_BOARD_CHARGE_RISE_MV).
 #define YK_BOARD_BATT_EMPTY_MV 3450   // 0 %
 #define YK_BOARD_BATT_FLOOR_MV 3550   // the deep sleep never below it (项目总策划 11-26): the curve's YK_BOARD_BATT_FLOOR_PCT
 #define YK_BOARD_BATT_FLOOR_PCT 2     // ... so a sleep at this percent or more is at 3.55 V or more (yay_power.h asserts it)
@@ -73,11 +74,23 @@ bool yk_board_cal_k_ok(int k);
 bool yk_board_cal_should_write(int stored, int k);
 // The ADC's mV with k applied (rounded).
 int yk_board_cal_apply(int mv, int k);
-// The level while charging: the cell reads higher under charge current, so the rise is taken off (YK_BOARD_CHARGE_RISE_MV)
-// and the level stays below 100 until the charger stops (full: no rise, the resting curve says 100). Kept at 120 for the
-// 4.4 V cell (0.3): the logs have the charge current (0.45–0.66 A by the chip, r12-night 11-19) but no reading at rest
-// beside one under charge, to take the rise from; the factory's 0.2 A (11-24) would make it smaller. Measured: 0.3 候选版.
-#define YK_BOARD_CHARGE_RISE_MV 120
+// The level while charging: the cell reads higher under charge current, so the rise is taken off and the level stays
+// below 100 until the charger stops (full: no rise, the resting curve says 100).
+// The rise (Yay 0.3.5, BOSS-2 12-08; yk_board_charge_rise_mv): the charge current the SW6106 measures times
+// YK_BOARD_CHARGE_MOHM, at most YK_BOARD_CHARGE_RISE_MAX_MV. Measured 12-08 on two devices plugged in (#2883
+// 7507618815): at rest 4096/4138 mV, charging at 435/392 mA 4300/4332 mV by the ADC: 0.47 and 0.49 Ω, the board's path
+// and the cell together; the chip's own reading 0.52/0.54 Ω. With the current not read (the chip not answering, or not
+// yet: it starts charging some seconds after the plugging), 0 for the first YK_BOARD_RISE_WAIT_MS after the plugging or
+// the start (the reading at the start is the cell at rest, no current yet: 4098 against 4096 at rest), and
+// YK_BOARD_CHARGE_RISE_MV after it. That fixed 120 was all of it before 0.3.5: a device woken or started plugged in
+// took 120 off a reading with no rise in it and showed about 12 less (三号机 12-08: 87 % at rest, 75 % plugged in), and
+// once charging, 120 was short of the 190–200 there (the middle of a charge showed high).
+#define YK_BOARD_CHARGE_RISE_MV 120       // the current not read past YK_BOARD_RISE_WAIT_MS (and yk_board_battery_level)
+#define YK_BOARD_CHARGE_MOHM 480          // mΩ: the rise is charge_ma x this / 1000
+#define YK_BOARD_CHARGE_RISE_MAX_MV 330   // a current read wrong (over about 690 mA) takes no more off
+#define YK_BOARD_RISE_WAIT_MS 60000       // plugged in or started this long without the current: the fixed rise
+int yk_board_charge_rise_mv(int charge_ma, int64_t plugged_ms);
+// The level with the fixed rise (YK_BOARD_CHARGE_RISE_MV) while charging; yk_board_batt_feed's own takes the current's.
 int yk_board_battery_level(int mv, bool charging);
 // Full while on USB, guessed from the voltage when the chip does not answer: 4.20 V and up, the curve's 100 % (the
 // factory 11-26; YK_BOARD_BATT_FULL_MV). 4.30 V in 0.3 before it, 4.15 V before 0.3 (a 4.2 V cell).
@@ -137,15 +150,19 @@ typedef struct {
     // Kept between readings.
     bool started, usb;
     int ring[YK_BOARD_BATT_AVG], count, next;
+    int rest[YK_BOARD_BATT_AVG];  // each reading with its own charging rise taken off (0.3.5)
+    int rest_mv;    // their average: what the number reads while charging
+    int rise_mv;    // the rise taken off the last reading (yk_board_charge_rise_mv; 0 on the battery)
     int64_t step_ms, plug_ms, off_ms;  // off_ms: since when the charger is off, -1 while on
     bool full;
     bool top_held;      // charging at the top (YK_BOARD_BATT_TOP_HOLD_MS's count) since top_ms
     int64_t top_ms;
 } yk_board_batt_t;
-// One reading: now (monotonic ms), the cell's voltage (ADC, mV), USB present, and SW6106 0x11 (-1 when it did not
-// answer). The first reading after start is taken as it is; after that the number moves 1 at most a reading (10 s
-// apart), only up while plugged in and only down on the battery, so plugging or unplugging never makes it jump.
-void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, int sys);
+// One reading: now (monotonic ms), the cell's voltage (ADC, mV), USB present, SW6106 0x11 (-1 when it did not
+// answer) and the charge current it measures (mA, -1 not read; 0.3.5). The first reading after start is taken as it is;
+// after that the number moves 1 at most a reading (10 s apart), only up while plugged in and only down on the battery,
+// so plugging or unplugging never makes it jump.
+void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, int sys, int charge_ma);
 // The status report's words (contract statusReport.battery.state / fault): "discharging", "charging", "full",
 // "stopped", "unknown"; "no_rise", NULL for no fault.
 const char *yk_board_batt_state_name(yk_board_batt_state_t state);
@@ -193,9 +210,10 @@ const char *yk_board_charge_result_name(yk_charge_result_t result);
 // The shared preferences (P10): the valid range of each, a bad stored value reading as the default.
 // YK_PREF_BUDDY (0.1.12, docs/delivery/2026-11-06-形象设计.md 8): who talks with you, 0 Pip, 3 Mote, 4 Dial, 5 Bloom,
 // 6 the account's own buddy (Yay 0.3, BOARD_BUDDY_OWN); any other value, 1 and 2 (retired) too, reads and is set as Pip. YK_PREF_COLORWAY (Yay 0.1.19 4.7):
-// the accent's colourway, 0..4 (BOARD_COLORWAY_*); any other value reads and is set as the original. Added at the end:
-// the others keep their numbers.
-typedef enum { YK_PREF_VOLUME, YK_PREF_BRIGHTNESS, YK_PREF_SCREEN_OFF, YK_PREF_BUDDY, YK_PREF_COLORWAY } yk_pref_t;
+// the accent's colourway, 0..4 (BOARD_COLORWAY_*); any other value reads and is set as the original. YK_PREF_IDLE_RULES
+// (Yay 0.3.5, docs/delivery/2026-12-08-熄屏统一和深睡间隔.md 4): the idle rules hello.ok's idleRules gave, 0 or 1; any
+// other value reads and is set as 0 (the rules before). Added at the end: the others keep their numbers.
+typedef enum { YK_PREF_VOLUME, YK_PREF_BRIGHTNESS, YK_PREF_SCREEN_OFF, YK_PREF_BUDDY, YK_PREF_COLORWAY, YK_PREF_IDLE_RULES } yk_pref_t;
 int yk_board_pref_clamp(yk_pref_t which, int value);
 int yk_board_pref_default(yk_pref_t which);
 // A value read back from NVS (or -1 when missing): in range it stands, out of range it is the default.

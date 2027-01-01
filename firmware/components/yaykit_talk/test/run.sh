@@ -48,6 +48,6 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -I../include -I.. -I../../yaykit_session -
 S=../../yaykit_session
 cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -O1 -I "$S/test/stub" -I "$S" -I "$S/include" -I"$CJSON" \
   -o "$OUT/test_account" test_account.c ../yk_talk_account.c "$S/yk_proto.c" "$S/yk_conn_timing.c" "$S/yk_ticket.c" \
-  "$S/yk_conn_drop.c" "$CJSON/cJSON.c" -lm
+  "$S/yk_conn_drop.c" "$S/yk_conn_pong.c" "$CJSON/cJSON.c" -lm
 "$OUT/test_account"
 rm -rf "$OUT"

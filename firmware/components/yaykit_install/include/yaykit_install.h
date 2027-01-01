@@ -29,6 +29,7 @@
 
 #include "cJSON.h"
 #include "esp_err.h"
+#include "yk_install_key_off.h"
 #include "yk_install_types.h"
 
 #ifdef __cplusplus
@@ -117,8 +118,21 @@ typedef struct {
  *                                          power lost halfway would leave the slot empty
  */
 
-/** After nvs_flash_init(): reads the package cache's index. */
+/** After nvs_flash_init(): reads the package cache's index, and the keys that are off (钥匙作废名单). */
 esp_err_t yk_install_init(void);
+
+// ---------------------------------------------------------------- 钥匙作废名单 (Yay 0.3.9, #3997)
+// hello.ok's revokedKeys: the keys whose images are not installed any more, whichever way they come (the store, the
+// card, a package, an address: yk_install_check says BAD_SIGNATURE, the log YK_INSTALL key_off id=<key id>). Kept in
+// NVS, through a factory reset; the list only ever grows, YK_INSTALL_KEYS_OFF_MAX at most. A key whose going would leave
+// Yay with no key that may sign it stays as it was (保险: an update must stay possible). What is in the slots stays.
+
+#define YK_INSTALL_KEYS_OFF_MAX 8
+
+/** hello.ok's ids (`n` of them, each a key id or left out): those not kept yet added to the list, kept, and in effect.
+ *  NVS: a task whose stack is in internal RAM (Yay's loop). True when a key of this build is off now that was not.
+ *  What is off, for the rest: yk_install_key_off.h. */
+bool yk_install_keys_off_take(const char (*ids)[17], int n);
 
 /** Checks a manifest's fields, its URL (https) and its signature against the keys this build trusts. NULL when it may
  *  be installed, else an error code. Takes about 3 KB of stack and ~100 ms (ECDSA). */
@@ -203,7 +217,10 @@ esp_err_t yk_install_cache_manifest_sha(const char *slug, const char *sha256, yk
  * must still fit next to it (the previous Yay the recovery will back up), asked for first (nothing comes that could not
  * be used). `make_room`: the least recently used images may go for both, as for an install (a tap); else only `m`'s
  * slug's other images and YK_INSTALL_PREVIOUS (the background: never an app's), NO_SPACE when that is not enough.
- * Already cached and whole: done at once. A cancel (yk_install_cancel) stops it with CANCELLED; nothing resumes later.
+ * Already cached and whole: done at once. A cancel (yk_install_cancel) stops it with CANCELLED. What came of it is kept
+ * (Yay 0.3.9 「断了能续」, yk_install_logic.h yk_partial_t: up to its last 64 KB, over a restart too) whatever stopped it
+ * (a cancel, the network, a power cut), and the next download of this very image goes on from there with a range
+ * request, unless the cache listed another image since (`pkg status` shows it: YK_INSTALL_PARTIAL kept).
  * Status and listener as yk_install_start's: stage FETCH, slot -1 (none). ESP_ERR_INVALID_STATE while an install runs.
  */
 esp_err_t yk_install_fetch(const yk_install_manifest_t *m, uint32_t beside, bool make_room,

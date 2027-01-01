@@ -265,7 +265,7 @@ static bool hex_digits(const char *s, size_t n, bool upper) {
 /** ^[0-9a-f]{64}$ */
 static bool sha256_ok(const char *s) { return s && strlen(s) == 64 && hex_digits(s, 64, false); }
 
-bool yk_proto_saver_image_ok(const char *id) {
+bool yk_proto_saver_image_in(const char *id) {
     if (!id) return false;
     const size_t n = strlen(id);
     if (n == 10) return !strncmp(id, "default-", 8) && id[8] >= '0' && id[8] <= '9' && id[9] >= '0' && id[9] <= '9';
@@ -275,6 +275,17 @@ bool yk_proto_saver_image_ok(const char *id) {
         if (dash ? id[i] != '-' : !hex_digits(id + i, 1, true)) return false;
     }
     return true;
+}
+
+bool yk_proto_saver_image_ok(const char *id) {
+    if (!yk_proto_saver_image_in(id)) return false;
+    if (strlen(id) == 10) return true;  // default-NN
+    // z.uuid() (Zod 4), stricter than the contract's z.guid() (#3261) for what goes up: the version 1–8, the variant
+    // 10xx; or the nil or the max UUID (lower case, as Zod's). Yay 0.3.0/0.3.1 sent other ids for a photo face, and
+    // the platform closed its hello until #3261.
+    if (!strcmp(id, "00000000-0000-0000-0000-000000000000") || !strcmp(id, "ffffffff-ffff-ffff-ffff-ffffffffffff")) return true;
+    const char version = id[14], variant = (char)(id[19] | 0x20);
+    return version >= '1' && version <= '8' && (variant == '8' || variant == '9' || variant == 'a' || variant == 'b');
 }
 
 static bool saver_ok(const yk_proto_saver_t *v) {
@@ -326,7 +337,8 @@ bool yk_proto_buddy_name_ok(const char *name) {
 }
 static bool buddy_ok(const yk_proto_buddy_t *v) {
     return v && yk_proto_buddy_id_ok(v->id) && (!v->sha256 || sha256_ok(v->sha256)) &&
-           (!v->own_id || yk_proto_own_id_ok(v->own_id)) && (!v->name || yk_proto_buddy_name_ok(v->name));
+           (!v->own_id || yk_proto_own_id_ok(v->own_id)) && (!v->name || yk_proto_buddy_name_ok(v->name)) &&
+           (!v->half || sha256_ok(v->half));
 }
 static void add_buddy(cJSON *o, const yk_proto_buddy_t *v) {
     cJSON *b = cJSON_AddObjectToObject(o, "buddy");
@@ -334,6 +346,7 @@ static void add_buddy(cJSON *o, const yk_proto_buddy_t *v) {
     if (v->sha256) cJSON_AddStringToObject(b, "sha256", v->sha256);
     if (v->own_id) cJSON_AddStringToObject(b, "ownId", v->own_id);
     if (v->name) cJSON_AddStringToObject(b, "name", v->name);
+    if (v->half) cJSON_AddStringToObject(b, "half", v->half);
 }
 bool yk_proto_face_rev_ok(const char *rev) {
     const size_t n = rev ? strlen(rev) : 0;
@@ -352,6 +365,21 @@ static void add_face(cJSON *o, const yk_proto_face_t *v) {
     cJSON *f = cJSON_AddObjectToObject(o, "face");
     cJSON_AddStringToObject(f, "style", v->style);
     cJSON_AddStringToObject(f, "rev", v->rev);
+}
+/** ^[0-9a-f]{16}$: a signing key's id (yaykit_sig.h). */
+static bool key_id_ok(const char *id) {
+    if (!id || strlen(id) != 16) return false;
+    for (int i = 0; i < 16; i++)
+        if (!((id[i] >= '0' && id[i] <= '9') || (id[i] >= 'a' && id[i] <= 'f'))) return false;
+    return true;
+}
+/** ^[a-z][a-z0-9_]{0,15}$: hello.onboarding's walk (onboarding.ts helloOnboarding). */
+static bool walk_ok(const char *w) {
+    const size_t n = w ? strlen(w) : 0;
+    if (n < 1 || n > 16 || w[0] < 'a' || w[0] > 'z') return false;
+    for (size_t i = 1; i < n; i++)
+        if (!((w[i] >= 'a' && w[i] <= 'z') || (w[i] >= '0' && w[i] <= '9') || w[i] == '_')) return false;
+    return true;
 }
 /** ^[a-z][a-z_.]{2,39}$ */
 static bool cap_ok(const char *c) {
@@ -424,13 +452,14 @@ char *yk_proto_hello(const yk_proto_hello_t *h) {
         if (h->face) add_face(prefs, h->face);
     }
     if (h->onboarding_step) {
-        if (h->onboarding_step < 1 || h->onboarding_step > 255) {
+        if (h->onboarding_step < 1 || h->onboarding_step > 255 || (h->onboarding_walk && !walk_ok(h->onboarding_walk))) {
             cJSON_Delete(o);
             return NULL;
         }
         cJSON *onb = cJSON_AddObjectToObject(o, "onboarding");
         cJSON_AddNumberToObject(onb, "step", h->onboarding_step);
         cJSON_AddBoolToObject(onb, "finished", h->onboarding_finished);
+        if (h->onboarding_walk) cJSON_AddStringToObject(onb, "walk", h->onboarding_walk);
     }
     if (h->caps) {
         if (h->cap_count < 0 || h->cap_count > 32) {
@@ -689,6 +718,7 @@ char *yk_proto_action_done(const char *id, bool ok, const char *error) {
     return action_done(id, ok, error, NULL, -1);
 }
 
+
 char *yk_proto_action_done_kind(const char *id, bool ok, const char *error, const char *kind) {
     return action_done(id, ok, error, kind, -1);
 }
@@ -709,9 +739,13 @@ char *yk_proto_action_done_saver(const char *id, bool ok, const char *error, int
 }
 
 char *yk_proto_action_done_buddy(const char *id, bool ok, const char *error, const yk_proto_buddy_t *buddy) {
-    if (!buddy) return action_done(id, ok, error, NULL, -1);
+    return yk_proto_action_done_buddy_kind(id, ok, error, NULL, buddy);
+}
+
+char *yk_proto_action_done_buddy_kind(const char *id, bool ok, const char *error, const char *kind, const yk_proto_buddy_t *buddy) {
+    if (!buddy) return action_done(id, ok, error, kind, -1);
     if (!buddy_ok(buddy)) return NULL;
-    char *done = action_done(id, ok, error, NULL, -1);
+    char *done = action_done(id, ok, error, kind, -1);
     cJSON *o = done ? cJSON_Parse(done) : NULL;
     cJSON_free(done);
     if (!o) return NULL;
@@ -739,6 +773,7 @@ char *yk_proto_find_stopped(const char *id, const char *by) {
     cJSON_AddStringToObject(o, "by", by);
     return finish(o);
 }
+
 
 char *yk_proto_prefs(int volume, int brightness, int screen_off_s) {
     return yk_proto_prefs_saver(volume, brightness, screen_off_s, NULL);
@@ -999,6 +1034,87 @@ static bool file_to_fetch(const cJSON *o, yk_srv_msg_t *m, int max) {
 
 static bool saver_image(const cJSON *o, yk_srv_msg_t *m) { return file_to_fetch(o, m, YK_PROTO_SAVER_IMAGE_MAX); }
 
+/** A file to fetch, {url https, sha256, size 1..max}, into `url` (owned), `sha`, `size`. */
+static bool file_into(const cJSON *o, int max, char **url_out, char sha_out[65], uint32_t *size_out) {
+    const cJSON *url = get(o, "url"), *sha = get(o, "sha256"), *size = get(o, "size");
+    if (!cJSON_IsObject(o) || !cJSON_IsString(url) || strncmp(url->valuestring, "https://", 8) || strlen(url->valuestring) < 9 ||
+        strlen(url->valuestring) > YK_PROTO_BUDDY_URL_MAX || !cJSON_IsString(sha) || !sha256_ok(sha->valuestring) ||
+        !is_int(size, 1, max))
+        return false;
+    copy(sha_out, 65, sha);
+    *size_out = (uint32_t)size->valuedouble;
+    free(*url_out);
+    *url_out = dup(url);
+    return *url_out != NULL;
+}
+
+/** One of the patch's x, y, w, h: on the grid, within the picture (w and h at least a block). */
+static bool on_half_grid(const cJSON *v, int least, uint16_t *out) {
+    if (!is_int(v, least, YK_PROTO_BUDDY_HALF_SIDE) || (int)v->valuedouble % YK_PROTO_BUDDY_HALF_GRID) return false;
+    *out = (uint16_t)v->valuedouble;
+    return true;
+}
+
+/** A patch: {url https, sha256, size 1..max, x, y, w, h on the grid within the picture}. */
+static bool patch_into(const cJSON *o, int max, char **url, char sha[65], uint32_t *size, uint16_t *x, uint16_t *y,
+                       uint16_t *w, uint16_t *h) {
+    return file_into(o, max, url, sha, size) && on_half_grid(get(o, "x"), 0, x) && on_half_grid(get(o, "y"), 0, y) &&
+           on_half_grid(get(o, "w"), YK_PROTO_BUDDY_HALF_GRID, w) && on_half_grid(get(o, "h"), YK_PROTO_BUDDY_HALF_GRID, h) &&
+           *x + *w <= YK_PROTO_BUDDY_HALF_SIDE && *y + *h <= YK_PROTO_BUDDY_HALF_SIDE;
+}
+
+/** Every key of `o` one of `names` (`n` of them). */
+static bool keys_of(const cJSON *o, const char *const *names, int n) {
+    for (const cJSON *c = o->child; c; c = c->next) {
+        int i = 0;
+        while (i < n && (!c->string || strcmp(c->string, names[i]))) i++;
+        if (i == n) return false;
+    }
+    return true;
+}
+
+/** half.poses and half.mouth (R-001, device.ts BUDDY_HALF_POSES / BUDDY_HALF_MOUTHS): each pose {image, blink?}, each
+ *  mouth a patch on speaking's picture. Only those names (the contract's buddyChest: another is the whole buddy.set's;
+ *  the platform sends them only to a firmware that says buddy.half.poses), never empty when sent, a mouth only with
+ *  poses.speaking. */
+static bool parse_half_more(const cJSON *half, yk_srv_msg_t *m) {
+    static const char *const POSES[YK_PROTO_HALF_POSES] = {"listening", "speaking", "greet"};
+    static const char *const MOUTHS[YK_PROTO_HALF_MOUTHS] = {"slight", "open"};
+    const cJSON *poses = get(half, "poses"), *mouth = get(half, "mouth");
+    if ((poses && (!cJSON_IsObject(poses) || !poses->child || !keys_of(poses, POSES, YK_PROTO_HALF_POSES))) ||
+        (mouth && (!cJSON_IsObject(mouth) || !mouth->child || !keys_of(mouth, MOUTHS, YK_PROTO_HALF_MOUTHS))))
+        return false;
+    for (int p = 0; poses && p < YK_PROTO_HALF_POSES; p++) {
+        const cJSON *o = get(poses, POSES[p]);
+        if (!o) continue;
+        if (!cJSON_IsObject(o)) return false;
+        yk_proto_half_file_t *pic = &m->half_more[p], *b = &m->half_more[YK_PROTO_HALF_POSES + p];
+        if (!file_into(get(o, "image"), YK_PROTO_BUDDY_HALF_POSE_MAX, &pic->url, pic->sha256, &pic->size)) return false;
+        const cJSON *blink = get(o, "blink");
+        if (blink && !patch_into(blink, YK_PROTO_BUDDY_HALF_POSE_BLINK_MAX, &b->url, b->sha256, &b->size, &b->x, &b->y, &b->w, &b->h))
+            return false;
+    }
+    for (int i = 0; mouth && i < YK_PROTO_HALF_MOUTHS; i++) {
+        const cJSON *o = get(mouth, MOUTHS[i]);
+        yk_proto_half_file_t *f = &m->half_more[2 * YK_PROTO_HALF_POSES + i];
+        if (o && !patch_into(o, YK_PROTO_BUDDY_HALF_MOUTH_MAX, &f->url, f->sha256, &f->size, &f->x, &f->y, &f->w, &f->h))
+            return false;
+    }
+    return !mouth || m->half_more[YK_PROTO_HALF_SPEAKING].url;  // the mouths go on speaking's picture
+}
+
+/** buddy.set's `half` (Yay 0.3.5): image {url, sha256, size}, blink {url, sha256, size, x, y, w, h} maybe; R-001's
+ *  poses and mouth maybe. */
+static bool parse_buddy_half(const cJSON *half, yk_srv_msg_t *m) {
+    const cJSON *image = get(half, "image"), *blink = get(half, "blink");
+    if (!cJSON_IsObject(half) || !file_into(image, YK_PROTO_SAVER_IMAGE_MAX, &m->half_url, m->half_sha256, &m->half_size))
+        return false;
+    if (blink && !patch_into(blink, YK_PROTO_BUDDY_HALF_BLINK_MAX, &m->half_blink_url, m->half_blink_sha256, &m->half_blink_size,
+                             &m->half_x, &m->half_y, &m->half_w, &m->half_h))
+        return false;
+    return parse_half_more(half, m);
+}
+
 /** face.set (Yay 0.3, device.ts): rev, style; background {url, sha256, size} for photo, {color} for the others; clock
  *  {font, pack {url, sha256, size}} for photo and simple (buddy may have one too); textColor white or cream; show
  *  {weather, next, date, buddy}; dimAfterS 30, 60, 300; offAfterS 300, 600, 1800; trySeconds 3..30 maybe. */
@@ -1067,7 +1183,7 @@ static bool parse_face_set(const cJSON *o, yk_srv_msg_t *m) {
 static bool parse_buddy_set(const cJSON *o, yk_srv_msg_t *m) {
     static const char *const BUDDIES[] = {"pip", "mote", "dial", "bloom", "own", NULL};
     const cJSON *buddy = get(o, "buddy"), *pack = get(o, "pack"), *own_id = get(o, "ownId"), *name = get(o, "name"),
-                *try_s = get(o, "trySeconds");
+                *try_s = get(o, "trySeconds"), *half = get(o, "half");
     if (!cJSON_IsString(buddy) || !one_of(buddy->valuestring, BUDDIES)) return false;
     const bool pip = !strcmp(buddy->valuestring, "pip"), own = !strcmp(buddy->valuestring, "own");
     if (pip != !pack) return false;
@@ -1075,6 +1191,7 @@ static bool parse_buddy_set(const cJSON *o, yk_srv_msg_t *m) {
         return false;
     if (name && (!cJSON_IsString(name) || !yk_proto_buddy_name_ok(name->valuestring))) return false;
     if (try_s && (!own || !is_int(try_s, 3, 30))) return false;
+    if (half && (!own || try_s || !parse_buddy_half(half, m))) return false;  // Yay 0.3.5: own's alone, never tried on
     if (pack) {
         const cJSON *url = get(pack, "url");
         if (!cJSON_IsObject(pack) || (cJSON_IsString(url) && strlen(url->valuestring) > YK_PROTO_BUDDY_URL_MAX) ||
@@ -1110,7 +1227,7 @@ static bool parse_saver_set(const cJSON *o, yk_srv_msg_t *m) {
     }
     if (image) {
         const cJSON *id = get(image, "id");
-        if (!cJSON_IsObject(image) || !cJSON_IsString(id) || !yk_proto_saver_image_ok(id->valuestring) ||
+        if (!cJSON_IsObject(image) || !cJSON_IsString(id) || !yk_proto_saver_image_in(id->valuestring) ||
             !saver_image(image, m))
             return false;
         copy(m->image_id, sizeof(m->image_id), id);
@@ -1146,6 +1263,7 @@ static bool colorway_ok(const char *s) {
     return true;
 }
 
+
 static bool parse_action(const cJSON *o, yk_srv_msg_t *m) {
     const cJSON *id = get(o, "id"), *kind = get(o, "kind");
     if (!str_in(id, 1, 40) || !cJSON_IsString(kind)) return false;
@@ -1162,12 +1280,13 @@ static bool parse_action(const cJSON *o, yk_srv_msg_t *m) {
     if (!strcmp(k, "app.install")) {
         const cJSON *slug = get(o, "slug"), *name = get(o, "name"), *version = get(o, "version"),
                     *size = get(o, "size"), *sha = get(o, "sha256"), *url = get(o, "url"), *sig = get(o, "signature"),
-                    *replace = get(o, "replace");
+                    *replace = get(o, "replace"), *direct = get(o, "direct");
         if (!cJSON_IsString(slug) || !yk_proto_slug_ok(slug->valuestring) || !str_in(name, 1, 40) ||
             !str_in(version, 1, 31) || !is_int(size, 1, 4294967295.0) || !cJSON_IsString(sha) ||
             strlen(sha->valuestring) != 64 || !cJSON_IsString(url) || strncmp(url->valuestring, "https://", 8) ||
             strlen(url->valuestring) < 9 || !str_in(sig, 1, 200) ||
-            (replace && (!cJSON_IsString(replace) || !yk_proto_slug_ok(replace->valuestring))))
+            (replace && (!cJSON_IsString(replace) || !yk_proto_slug_ok(replace->valuestring))) ||
+            (direct && !cJSON_IsTrue(direct)))  // 0.3.8: true or left out (device.ts)
             return false;
         for (const char *c = sha->valuestring; *c; c++)
             if (!((*c >= '0' && *c <= '9') || (*c >= 'a' && *c <= 'f'))) return false;
@@ -1180,6 +1299,7 @@ static bool parse_action(const cJSON *o, yk_srv_msg_t *m) {
         m->url = dup(url);
         m->signature = dup(sig);
         if (replace) copy(m->replace, sizeof(m->replace), replace);
+        m->direct = direct != NULL;
         return m->url && m->signature;
     }
     const cJSON *level = get(o, "level"), *step = get(o, "step"), *mute = get(o, "mute");
@@ -1409,10 +1529,29 @@ static bool parse_into(const cJSON *o, yk_srv_msg_t *m) {
         // untold, never the hello.ok with it.
         const cJSON *voice = get(o, "voiceConsent");
         m->voice_consent = cJSON_IsBool(voice) ? (int8_t)cJSON_IsTrue(voice) : -1;
+        // idleRules (Yay 0.3.5): optional; left out, or not a whole number in 0..255: 0 (the rules before), never the
+        // hello.ok with it. The platform leaves it out for an account its switch is off for: 0 again.
+        const cJSON *idle = get(o, "idleRules");
+        m->idle_rules = cJSON_IsNumber(idle) && idle->valuedouble >= 0 && idle->valuedouble <= 255 &&
+                                idle->valuedouble == (double)(int)idle->valuedouble
+                            ? (uint8_t)idle->valuedouble
+                            : 0;
+        // doze (R-022 深睡进 0.3.5 正式版, #3714): optional; true on, false off; left out, or not a boolean: -1, Yay keeps its
+        // own (a bench's `yay doze on` too), never the hello.ok with it.
+        const cJSON *doze = get(o, "doze");
+        m->doze = cJSON_IsBool(doze) ? (int8_t)cJSON_IsTrue(doze) : -1;
         if (cJSON_IsString(binding) && binding_ok(binding->valuestring)) copy(m->binding, sizeof(m->binding), binding);
         // fe (Yay 0.3 圆屏收音): optional; one that is not one is as left out (FE_DEFAULT), never the hello.ok with it.
         m->fe_given = fe_field(get(o, "fe"), &m->fe);
         if (!m->fe_given) m->fe = YK_PROTO_FE_DEFAULT;
+        // revokedKeys (钥匙作废名单, Yay 0.3.9): optional; each id that is one taken, up to YK_PROTO_KEY_OFF_MAX; one that is
+        // not one is left out, and no list is as none, never the hello.ok with it.
+        const cJSON *keys = get(o, "revokedKeys"), *key;
+        if (cJSON_IsArray(keys))
+            cJSON_ArrayForEach(key, keys) {
+                if (m->key_off_count < YK_PROTO_KEY_OFF_MAX && cJSON_IsString(key) && key_id_ok(key->valuestring))
+                    copy(m->key_off[m->key_off_count++], sizeof(m->key_off[0]), key);
+            }
         m->has_credits = true;  // credits is required here: an app reading has_credits gets it (#580)
         m->credits_remaining = (int)left->valuedouble;
         copy(m->reset_at, sizeof(m->reset_at), reset);
@@ -1637,6 +1776,9 @@ void yk_proto_free(yk_srv_msg_t *m) {
     cJSON_free(m->params);
     free(m->url);
     free(m->face_clock_url);
+    free(m->half_url);
+    free(m->half_blink_url);
+    for (int i = 0; i < YK_PROTO_HALF_MORE; i++) free(m->half_more[i].url);
     free(m->signature);
     free(m->said);
     free(m->better);
@@ -1703,6 +1845,7 @@ int yk_proto_backoff_ms(int attempt, uint32_t rnd) {
     const int base = steps_s[attempt < 0 ? 0 : attempt > last ? last : attempt] * 1000;
     return base * 3 / 4 + (int)(rnd % (uint32_t)(base / 2 + 1));
 }
+
 
 // ---------------------------------------------------------------- audio frames
 

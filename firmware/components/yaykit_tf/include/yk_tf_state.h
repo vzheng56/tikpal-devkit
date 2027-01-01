@@ -19,4 +19,5 @@ typedef struct {
     bool opened;           // a mount has worked since this start
     bool not_fat;          // the last mount found no file system FatFs reads: formatting would help, nothing else
     uint64_t used, total;  // bytes, the whole card, when it was last measured; total 0: not yet
+    bool absent;           // the last mount met nothing that answers: no card in, as far as can be told (0.3.10)
 } yk_tf_known_t;

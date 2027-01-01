@@ -144,6 +144,16 @@ static void trim(int keep) {
     }
 }
 
+size_t yk_yay_spare(void) {
+    size_t bytes = 0;
+    for (int i = 0; i < CACHE_MAX; i++) {
+        if (!s_cache[i].key || on_screen(i)) continue;
+        bytes += s_cache[i].dsc.data_size;
+        slot_free(i);
+    }
+    return bytes;
+}
+
 /** Some Yay draws from the pack at `data` now, so what the cache made from it stays. */
 static bool pack_held(const uint8_t *data) {
     for (const yk_yay_t *o = s_yays; o; o = o->next) {

@@ -318,13 +318,14 @@ esp_err_t board_battery(board_battery_t *out)
         return ESP_ERR_INVALID_RESPONSE;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    yk_board_batt_feed(&s_batt, esp_timer_get_time() / 1000, out->mv, out->usb, out->status);
+    yk_board_batt_feed(&s_batt, esp_timer_get_time() / 1000, out->mv, out->usb, out->status, out->charge_ma);
     out->percent = s_batt.percent;
     out->level = s_batt.level;
     out->state = (board_battery_state_t)s_batt.state;
     out->charging = s_batt.charging;
     out->low = s_batt.low;
     out->fault = (board_battery_fault_t)s_batt.fault;
+    out->rise_mv = s_batt.rise_mv;
     xSemaphoreGive(s_lock);
     return ESP_OK;
 }

@@ -11,6 +11,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"  // host tests say theirs with -D
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -41,6 +45,18 @@ bool yk_bond_same(const yk_bond_addr_t *a, const yk_bond_addr_t *b);
 /** NimBLE asks to keep something (keys or a subscription) of `peer`. `first` (may be NULL): set when this write made
  *  the first phone the remembered one. */
 yk_bond_action_t yk_bond_write(yk_bond_t *b, const yk_bond_addr_t *peer, bool *first);
+/**
+ * A pairing's keys (NimBLE's OUR_SEC / PEER_SEC), this connection's first write of them: as yk_bond_write(), except that
+ * keys naming the remembered phone's own address are asked about as another phone's (a re-pairing), never kept on their
+ * word. A phone back with its keys writes none, so keys always come from a new pairing; and the identity address a phone
+ * gives as it pairs is whatever it says (NimBLE checks none, and a re-pairing is only noticed by the address it connected
+ * with): anyone could name the remembered phone's. The pairing's other key write, and subscriptions,
+ * go through yk_bond_write().
+ */
+yk_bond_action_t yk_bond_write_keys(yk_bond_t *b, const yk_bond_addr_t *peer, bool *first);
+/** The remembered phone is in, with keys this device has: the phone `id` (its identity address) is it and nothing is
+ *  being asked about. */
+bool yk_bond_trusted(const yk_bond_t *b, const yk_bond_addr_t *id);
 /** The remembered phone pairs again (NimBLE's repeat pairing: it forgot this device). Its old keys stay remembered
  *  until the answer; the new ones are asked about like another phone's. False when `peer` is not the remembered
  *  phone (nothing changes). */

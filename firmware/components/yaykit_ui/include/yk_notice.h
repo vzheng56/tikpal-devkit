@@ -7,7 +7,9 @@
 //   OFFLINE       after 30 s of not connecting (45 s before 0.1.13; Yay's grace): "回 Tikpal 设置网络 / Set up
 //                 Wi-Fi in Tikpal"
 //   NOT_ADDED     "先在 Tikpal App 里添加 / Add me in the Tikpal app first"
-//   NO_CREDITS    "今天的点数用完了 / Out of points today" (offline features go on)
+//   NO_CREDITS    "点数用完了 / Out of points" (offline features go on). Not 「今天」 since 点数周清 (2026-12-14 方案第八节):
+//                 the points come back weekly. An app that has the platform's resetAt says when, as the override:
+//                 yk_notice_no_credits() gives 「点数用完了，周四恢复」 (below; before 12-14 「今天的点数用完了」)
 //   NOT_HEARD     help: "再说一次？ / Say it again?"
 //   BUSY          help: "等一下再试 / Try again soon" (the app retries once by itself)
 //   BLOCKED       help: "换个话题吧 / Let's try something else"
@@ -37,6 +39,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -74,6 +77,39 @@ const yk_notice_spec_t *yk_notice_spec(yk_notice_t notice);
 /** The notice's line in the screens' language (yaykit_strings, all four; Yay 0.1.19): Chinese when not `english`, else
  *  the screens' language unless that is Chinese, else English. NULL: no text (NONE, BATTERY_LOW, out of range). */
 const char *yk_notice_text(yk_notice_t notice, bool english);
+
+/** When the account's points come back (点数周清, docs/delivery/2026-12-14-点数周清方案.md 第八节): the platform's
+ *  resetAt (CREDITS_EXHAUSTED's error, hello.ok's and /me's credits) against the clock, by the calendar of the zone the
+ *  device's clock goes by. Weekly now, at Beijing's midnight on the weekday the account was made; daily on a platform
+ *  from before, where it comes out TOMORROW by itself: right on either. Added (YK_API_LEVEL stays). */
+typedef enum {
+    YK_CREDITS_BACK_UNKNOWN = 0,  // no resetAt, not a time, passed, over a week on, or no clock yet: 「点数用完了」 only
+    YK_CREDITS_BACK_TODAY,        // later today: a zone west of Beijing, before the hour Beijing's midnight is there
+    YK_CREDITS_BACK_TOMORROW,     // the next day: in Beijing's zone, whenever it is less than 24 hours away
+    YK_CREDITS_BACK_ON,           // on the weekday `wday`, two to six days on (「周四恢复」)
+    YK_CREDITS_BACK_IN_A_WEEK,    // seven days on: today's weekday next week (run out on the day they came back)
+} yk_credits_back_t;
+
+#define YK_CREDITS_ZONE_BEIJING 480        // minutes east of UTC: the zone the platform resets in, and the fallback
+#define YK_CREDITS_CLOCK_SET_S 1735689600  // 2025-01-01T00:00Z: a clock before it was never set
+
+/** The platform's resetAt ("2026-12-17T16:00:00.000Z", or with an offset: "…+08:00") in Unix seconds; 0 when NULL,
+ *  "" or not such a time. */
+int64_t yk_credits_reset_s(const char *reset_at);
+/** When they come back: `reset_s` against `now_s`, both Unix seconds, by the calendar `zone_min` minutes east of UTC.
+ *  `*wday` (may be NULL) is the weekday they come back on, 0 Sunday to 6 Saturday (-1 when UNKNOWN). Pure. */
+yk_credits_back_t yk_credits_back(int64_t reset_s, int64_t now_s, int zone_min, int *wday);
+/** Its words in the language (as yk_notice_text: Chinese when not `english`, else the screens' language unless that is
+ *  Chinese, else English) into `out`: with `notice` the app notice's one line (「点数用完了，周四恢复」; UNKNOWN
+ *  「点数用完了」), else the line Yay's home screen has under its 「点数用完了」 (「周四恢复」; UNKNOWN ""). Returns
+ *  `out`. */
+const char *yk_credits_back_words(yk_credits_back_t when, int wday, bool notice, bool english, char *out, size_t size);
+/** The zone the device's clock goes by, minutes east of UTC: the shared one the main firmware writes
+ *  (board_pref_tz_offset, the account's), else Beijing's (YK_CREDITS_ZONE_BEIJING). Reads NVS. */
+int yk_credits_zone_min(void);
+/** NO_CREDITS's line with when the points come back, now (time()) in yk_credits_zone_min(): yk_notice_show's override
+ *  for an app that has the resetAt (yaykit_talk's END `reset_at`, /me's `reset_at`). NULL or "": 「点数用完了」. */
+const char *yk_notice_no_credits(const char *reset_at, bool english, char *out, size_t size);
 
 #define YK_NOTICE_OFFLINE_AFTER_MS 30000  // Yay's grace too (YAY_CONNECT_GRACE_MS); 45000 before 0.1.13
 #define YK_NOTICE_CONNECTING_WORDS_MS 2000  // CONNECTING's line fades in this long after it shows (yk_notice_show)

@@ -55,7 +55,8 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static struct {
     int volume, brightness, screen_off_s;
     char locale[8];
-} s_stored = {BOARD_PREF_VOLUME_DEFAULT, BOARD_PREF_BRIGHTNESS_DEFAULT, BOARD_PREF_SCREEN_OFF_DEFAULT, "zh"};  // s_mux
+    bool idle_rules;  // yk_pref/idle_rules is BOARD_IDLE_RULES_035 (Yay writes it from hello.ok: 熄屏全系统统一 4)
+} s_stored = {BOARD_PREF_VOLUME_DEFAULT, BOARD_PREF_BRIGHTNESS_DEFAULT, BOARD_PREF_SCREEN_OFF_DEFAULT, "zh", false};  // s_mux
 static yk_power_t s_power = {.percent = -1};  // the watch's; s_mux
 static volatile bool s_keep_on;       // the app's (yk_app_keep_screen_on)
 static volatile bool s_keep_on_code;  // ours: the 应用码 the app ring showed is up (yk_app_keep_screen_on_code)
@@ -85,9 +86,11 @@ static void read_locale(char *out, size_t size) {
 /** NVS: from a task whose stack is in internal RAM. */
 static void load(void) {
     const int volume = board_pref_volume(), brightness = board_pref_brightness(), off = board_pref_screen_off_s();
+    const bool rules = board_pref_idle_rules() == BOARD_IDLE_RULES_035;
     char locale[sizeof(s_stored.locale)];
     read_locale(locale, sizeof(locale));
     taskENTER_CRITICAL(&s_mux);
+    s_stored.idle_rules = rules;
     s_stored.volume = volume;
     s_stored.brightness = brightness;
     s_stored.screen_off_s = off;
@@ -162,6 +165,28 @@ void yk_app_keep_screen_on_code(bool on) {
     if (on != s_keep_on_code) printf("YAY_APP screen keep_on_code=%d\n", on);
     s_keep_on_code = on;
 }
+
+bool yk_app_keep_on_now(void) {
+    const yk_keep_on_t keep = {.app = s_keep_on, .code = s_keep_on_code};
+    return yk_keep_on(&keep);
+}
+
+bool yk_app_idle_rules(void) {
+    taskENTER_CRITICAL(&s_mux);
+    const bool on = s_stored.idle_rules;
+    taskEXIT_CRITICAL(&s_mux);
+    return on;
+}
+
+bool yk_app_power_usb(bool *usb) {
+    taskENTER_CRITICAL(&s_mux);
+    const bool known = s_power.known;
+    if (known) *usb = s_power.usb;
+    taskEXIT_CRITICAL(&s_mux);
+    return known;
+}
+
+bool yk_app_power_sleeping(void) { return s_sleeping; }
 
 bool yk_app_battery_low(void) {
     taskENTER_CRITICAL(&s_mux);

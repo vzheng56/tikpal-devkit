@@ -44,7 +44,15 @@ typedef struct {
     uint8_t sha256[32];   // of the body
     char signature[112];  // "yks1.<key id>.<r‖s>" (firmware/signing/README.md), or empty: yk_tf_pkg.h does not judge it
     uint32_t seq;         // the order they were stored in: set here, not by the caller
+    uint8_t caps;         // what its app.json says that is read with no network (YK_TF_CAPS_*); 0: not known
 } yk_tf_pkg_meta_t;
+
+// A package's `caps` (Yay 0.3.9: a device added to no account lists only the apps that need no talk over the network): one byte of the header, at 224,
+// which every header before had 0 in, and which a firmware before reads past (its CRC took it all along): the format is
+// still 1. Written by whoever stores a package and knows its app.json (the factory package, scripts/factory-pack.ts);
+// a package stored from /prepare or by a firmware before has 0, not known, and is read as such (宁可少列).
+#define YK_TF_CAPS_KNOWN 0x01  // the byte says what its app.json declares
+#define YK_TF_CAPS_VOICE 0x02  // its app.json declares capabilities["voice.session"]: it talks over the network
 
 /** The fixed layout of the first 512 bytes, little-endian; the last 4 are a CRC-32 of the rest. */
 void yk_tf_pkg_header_encode(const yk_tf_pkg_meta_t *meta, uint8_t out[YK_TF_PKG_HEADER]);

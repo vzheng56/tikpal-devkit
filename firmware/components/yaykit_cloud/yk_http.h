@@ -43,6 +43,13 @@ esp_err_t yk_http_send(esp_http_client_method_t method, const char *path, const 
 esp_err_t yk_http_send_max(esp_http_client_method_t method, const char *path, const char *bearer,
                            const char *content_type, const uint8_t *body, size_t body_len, int timeout_ms,
                            size_t body_max, yk_http_response_t *out);
+/** yk_http_send_max for one of the background's that can come again (Yay 0.3.10: the store's list, the shared folders'
+ *  check, as Bluetooth is asked for): `go_on` is asked before connecting, once connected, every 250 ms while
+ *  the answer is awaited and every 4 KB of it; when it says no the connection closes there, ESP_ERR_INVALID_STATE and
+ *  nothing in `out`. The connection's making itself (DNS, TCP, the TLS handshake: seconds) cannot be stopped. */
+esp_err_t yk_http_send_while(esp_http_client_method_t method, const char *path, const char *bearer,
+                             const char *content_type, const uint8_t *body, size_t body_len, int timeout_ms,
+                             size_t body_max, bool (*go_on)(void), yk_http_response_t *out);
 /** Reads the rest of a response body (at most YK_HTTP_BODY_MAX, 32 KB) into `out`. */
 void yk_http_read_body(esp_http_client_handle_t client, yk_http_response_t *out);
 /** The same up to `body_max` bytes (0: YK_HTTP_BODY_MAX). */

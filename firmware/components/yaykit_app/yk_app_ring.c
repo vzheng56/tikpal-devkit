@@ -558,9 +558,7 @@ static void task(void *arg) {
 
 // ---------------------------------------------------------------- the key task
 
-static void key(const yk_key_event_t *ev, void *ctx) {
-    (void)ctx;
-    if (s_leaving) return;
+static void route(const yk_key_event_t *ev) {
     // The hint goes the moment the key goes down, whatever the press turns out to be (only when one is up: a read
     // of yk_hint's own pointers, the drawing in the LVGL task).
     if (s_active && ev->type == YK_KEY_DOWN && yk_hint_is_shown()) {
@@ -608,9 +606,44 @@ static void key(const yk_key_event_t *ev, void *ctx) {
     release_if_idle();
 }
 
+static void key(const yk_key_event_t *ev, void *ctx) {
+    (void)ctx;
+    if (s_leaving) return;
+    // The screen dark by the framework (熄屏全系统统一 2, yk_app_idle.c): a press lights it and is nobody's, a hold
+    // lights it and is the app's from its DOWN (held back till the driver's HOLD). Lit: as ever.
+    int64_t down_ms = 0;
+    const yk_dark_do_t dark = yk_app_idle_key(ev, &down_ms);
+    if (dark == YK_DARK_EAT || dark == YK_DARK_EAT_WAKE) return;
+    if (dark == YK_DARK_HELD_WAKE) {
+        const yk_key_event_t down = {.type = YK_KEY_DOWN, .at_ms = down_ms, .held_ms = 0};
+        route(&down);
+    }
+    route(ev);
+}
+
 void yk_app_ring_key(const yk_key_event_t *ev) { key(ev, NULL); }
 
+bool yk_app_ring_system_up(void) {
+    taskENTER_CRITICAL(&s_mux);
+    const bool up = s_keys.ring || s_keys.ask || s_keys.code || s_keys.grant;
+    taskEXIT_CRITICAL(&s_mux);
+    return up;
+}
+
+static volatile bool s_quit;  // yk_app_ring_quit: for good (the battery's sleep), whatever else let go of the key
+
+void yk_app_ring_leaving(bool on) {
+    if (on) {
+        s_leaving = true;
+        yk_key_grab(key, NULL);  // and `key` does nothing now
+    } else if (!s_quit) {  // the battery's sleep began meanwhile: the key stays nobody's (BOSS-2 12-09 ⑤)
+        s_leaving = false;
+        release_if_idle();
+    }
+}
+
 void yk_app_ring_quit(void) {
+    s_quit = true;
     s_leaving = true;
     yk_key_grab(key, NULL);  // and `key` does nothing now
 }

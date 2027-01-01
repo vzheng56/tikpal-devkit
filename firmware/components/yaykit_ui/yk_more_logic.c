@@ -179,12 +179,147 @@ int yk_more_pick(const yk_apps_slot_t *installed, int n, const char *const cache
     yk_apps_item_t slot[YK_APPS_MAX];
     const int ns = yk_apps_pick(installed, n, NULL, slot, YK_APPS_MAX);  // the most recently used first
     for (int i = 0; i < ns; i++) pick_add(out, &count, max, slot[i].slug, YK_MORE_SLOT, cat);
-    for (int i = 0; cached && i < nc; i++) pick_add(out, &count, max, cached[i], YK_MORE_CACHE, cat);
+    for (int i = 0; cached && i < nc; i++) {
+        if (!yk_apps_listed(cat, cached[i])) continue;  // not in the store's 8: not on the page (kept, not deleted)
+        pick_add(out, &count, max, cached[i], YK_MORE_CACHE, cat);
+    }
     for (int i = 0; cat && i < cat->count && i < YK_CATALOG_MAX; i++)
         pick_add(out, &count, max, cat->app[i].slug, YK_MORE_CLOUD, cat);
-    for (int i = 0; extra && i < ne; i++)  // the planned ones the store does not list yet, as given
+    for (int i = 0; extra && i < ne; i++) {  // the planned ones the store does not list yet, as given
+        // One out now (B-038, Yay 0.3.3) only while there is no catalog (never fetched, not read): once there is one,
+        // an app it does not list cannot be installed from here (Yay installs from that list), so it is not offered.
+        // One coming soon is only shown, never installed: always. One on the device came in above either way.
+        if (extra[i].where != YK_MORE_SOON && !yk_apps_listed(cat, extra[i].slug)) continue;
         if (pick_room(out, count, max, extra[i].slug)) out[count++] = extra[i];
+    }
     return count;
+}
+
+/** Whether `list` has `slug`. */
+static bool list_has(const yk_more_item_t *list, int nl, const char *slug) {
+    for (int i = 0; list && slug && i < nl; i++)
+        if (list[i].slug && !strcmp(list[i].slug, slug)) return true;
+    return false;
+}
+
+/** `slug` with its item in `list` (its name, preview and icons), else its slug alone, at `where`. */
+static void list_add(yk_more_item_t *out, int *count, int max, const char *slug, yk_more_where_t where,
+                     const yk_more_item_t *list, int nl) {
+    if (!pick_room(out, *count, max, slug)) return;
+    const yk_more_item_t *it = NULL;
+    for (int i = 0; list && i < nl && !it; i++)
+        if (list[i].slug && !strcmp(list[i].slug, slug)) it = &list[i];
+    yk_more_item_t o = it ? *it : (yk_more_item_t){.slug = slug};
+    o.where = where;
+    o.current = false;
+    o.recommended = o.recommended && where == YK_MORE_CLOUD;  // one on the device says where it is, not 推荐
+    out[(*count)++] = o;
+}
+
+int yk_more_pick_list(const yk_apps_slot_t *installed, int n, const char *const cached[], int nc,
+                      const yk_more_item_t *list, int nl, yk_more_item_t *out, int max) {
+    if (max > YK_MORE_MAX) max = YK_MORE_MAX;
+    int count = 0;
+    yk_apps_item_t slot[YK_APPS_MAX];
+    const int ns = yk_apps_pick(installed, n, NULL, slot, YK_APPS_MAX);  // the most recently used first
+    for (int i = 0; i < ns; i++) list_add(out, &count, max, slot[i].slug, YK_MORE_SLOT, list, nl);
+    for (int i = 0; cached && i < nc; i++) {
+        // With a list (an empty one too), only one it has, as yk_more_pick since 0.3.3 (【定案 21:48】): the card keeps
+        // more than the store lists to this owner (the China account's 3), and one not listed cannot be installed from
+        // here (NOT_IN_STORE). Kept, not deleted. Without a list, all of them, as before.
+        if (list && !list_has(list, nl, cached[i])) continue;
+        list_add(out, &count, max, cached[i], YK_MORE_CACHE, list, nl);
+    }
+    for (int i = 0; list && i < nl; i++) list_add(out, &count, max, list[i].slug, YK_MORE_CLOUD, list, nl);
+    return count;
+}
+
+bool yk_more_items_colour(const yk_more_item_t *items, int n) {
+    for (int i = 0; items && i < n; i++)
+        if (items[i].icon_rgb565a8) return true;
+    return false;
+}
+
+bool yk_more_class_tile(int size_class) { return size_class >= YK_MORE_TILE_FROM && size_class < YK_MORE_GLYPHS; }
+
+uint8_t yk_more_class_opa(int size_class) {
+    const int c = size_class < 0 ? 0 : size_class >= YK_MORE_GLYPHS ? YK_MORE_GLYPHS - 1 : size_class;
+    // Searched once a class (40 steps): draw_app asks it of each app it borrows an icon for, every frame of a drag.
+    // 0 is not yet: none is below YK_MORE_DIM_OPA.
+    static uint8_t known[YK_MORE_GLYPHS];
+    if (known[c]) return known[c];
+    float lo = 0, hi = YK_MORE_STEP * 2;  // yk_more_size falls from 116 to 46 over it
+    for (int i = 0; i < 40; i++) {
+        const float mid = (lo + hi) / 2;
+        if (yk_more_size(mid) > CLASS_DISC[c]) lo = mid;
+        else hi = mid;
+    }
+    return known[c] = yk_more_opa(hi);
+}
+
+bool yk_more_tile_fits(int made, int want, float lit) {
+    if (made < 0 || made >= YK_MORE_GLYPHS || want < 0 || want >= YK_MORE_GLYPHS || lit > YK_MORE_LIT_MIN) return false;
+    return made == want || yk_more_class_opa(made) == yk_more_class_opa(want);
+}
+
+int yk_more_hist_pct(const uint32_t *hist, int n, int pct) {
+    uint64_t total = 0;
+    for (int i = 0; i < n; i++) total += hist[i];
+    if (!total || pct < 0 || pct > 100) return -1;
+    const uint64_t need = (total * (uint64_t)pct + 99) / 100;  // so many at most that time (at least one)
+    uint64_t seen = 0;
+    for (int i = 0; i < n; i++)
+        if ((seen += hist[i]) >= (need ? need : 1)) return i;
+    return n - 1;
+}
+
+int yk_more_pick_size(int want, float lit, unsigned made, unsigned tile) {
+    if (want < 0 || want >= YK_MORE_GLYPHS) return -1;
+    for (int step = 0; step < YK_MORE_GLYPHS; step++)
+        for (int side = step ? -1 : 1; side <= 1; side += 2) {  // the smaller-numbered first
+            const int c = want + side * step;
+            if (c < 0 || c >= YK_MORE_GLYPHS || !(made & 1u << c)) continue;
+            if (tile & 1u << c ? yk_more_tile_fits(c, want, lit) : step <= 1) return c;
+        }
+    return -1;
+}
+
+void yk_more_tile_rgb565(const uint8_t *src, int n, int x0, int y0, int w, int h, uint16_t panel, uint16_t paper,
+                         uint8_t opa, uint8_t k, uint8_t *dst, uint32_t stride) {
+    // As draw_app: the disc at opa (disc(): its colour as it is when full, else over the paper), then the icon at
+    // opa, or opa x 42 % to download (blit_colour: nothing at LV_OPA_MIN or less, as it is at LV_OPA_MAX or more)
+    const uint16_t disc = opa >= 253 ? panel : yk_more_blend565(panel, paper, opa);
+    const uint32_t eff = k == 255 ? opa : (uint32_t)(opa * k / 255);
+    const bool full = eff >= 253;
+    const uint8_t *alpha = src + 2 * n * n;
+    for (int y = 0; y < h; y++) {
+        uint16_t *d = (uint16_t *)(dst + y * stride);
+        for (int x = 0; x < w; x++) {
+            const int p = (y0 + y) * n + x0 + x;
+            uint32_t v = eff <= 2 ? 0 : alpha[p];
+            if (v && !full) v = (v * eff + 128) >> 8;
+            const uint16_t c = (uint16_t)(src[2 * p] | src[2 * p + 1] << 8);
+            d[x] = !v ? disc : v >= 253 ? c : yk_more_blend565(c, disc, v);
+        }
+    }
+}
+
+void yk_more_tile_a8(const uint8_t *mask, int n, int x0, int y0, int w, int h, uint16_t col, uint16_t panel,
+                     uint16_t paper, uint8_t opa, uint8_t *dst, uint32_t stride) {
+    const uint16_t disc = opa >= 253 ? panel : yk_more_blend565(panel, paper, opa);  // as disc() fills its middle
+    const bool full = opa >= 253;
+    for (int y = 0; y < h; y++) {
+        uint16_t *d = (uint16_t *)(dst + y * stride);
+        for (int x = 0; x < w; x++) {
+            uint32_t v = opa <= 2 ? 0 : mask[(y0 + y) * n + x0 + x];  // blit(): nothing at LV_OPA_MIN or less
+            if (v && !full) v = (v * opa + 128) >> 8;
+            d[x] = !v ? disc : v >= 253 ? col : yk_more_blend565(col, disc, v);
+        }
+    }
+}
+
+bool yk_more_icon_room(size_t held, size_t want, size_t psram_free, size_t floor) {
+    return held + want <= YK_MORE_ICONS_BUDGET && psram_free >= want + floor;
 }
 
 const char *yk_more_state_text(yk_more_where_t where, bool current, bool preview, bool english) {
@@ -260,6 +395,17 @@ const char *yk_more_state_line(yk_more_where_t where, bool current, bool preview
     return out;
 }
 
+const char *yk_more_recommended_line(int eta_s, bool english, char *out, size_t size) {
+    if (!size) return out;
+    if (eta_s <= 0) {  // a line of its own: Suggested · Takes a moment is wider than the line (test_words_fit.c)
+        snprintf(out, size, "%s", yk_word_in(english, YK_STR_YAYKIT_MORE_RECOMMENDED_MOMENT));
+        return out;
+    }
+    char what[24];
+    yk_wordf_in(english, out, size, YK_STR_YAYKIT_MORE_RECOMMENDED, yk_more_eta_text(eta_s, english, what, sizeof(what)));
+    return out;
+}
+
 float yk_more_shake(int t_ms) {
     if (t_ms <= 0 || t_ms >= YK_MORE_SHAKE_MS) return 0;
     const float k = (float)t_ms / YK_MORE_SHAKE_MS;
@@ -297,8 +443,8 @@ static void resample(const float *src, int sn, int ss, float *dst, int dn, int d
 }
 
 void yk_more_icon_scale(const uint8_t *src, int n, uint8_t *dst, float *tmp) {
-    if (n < 1 || n > 128) return;
-    float *line = tmp + 64 * 128, *col = line, *out = line + 128;  // a row of 64, then a column of 64 and its n
+    if (n < 1 || n > YK_MORE_ICON_MAX) return;
+    float *line = tmp + 64 * n, *col = line, *out = line + 64;  // a row of 64, then a column of 64 and its n
     for (int y = 0; y < 64; y++) {  // across: 64 rows of n
         for (int x = 0; x < 64; x++) line[x] = src[y * 64 + x];
         resample(line, 64, 1, tmp + y * n, n, 1);
@@ -310,6 +456,34 @@ void yk_more_icon_scale(const uint8_t *src, int n, uint8_t *dst, float *tmp) {
             const float v = out[y] + 0.5f;
             dst[y * n + x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
         }
+    }
+}
+
+void yk_more_icon_scale_rgb565a8(const uint8_t *src, int n, uint8_t *dst, float *tmp, uint8_t *planes) {
+    if (n < 1 || n > YK_MORE_ICON_MAX) return;
+    const uint8_t *alpha = src + 2 * 64 * 64;
+    uint8_t *in = planes, *out[4];
+    for (int c = 0; c < 4; c++) out[c] = planes + 64 * 64 + c * n * n;
+    for (int c = 0; c < 4; c++) {  // R, G, B premultiplied, then A
+        for (int p = 0; p < 64 * 64; p++) {
+            const unsigned v = src[2 * p] | (unsigned)src[2 * p + 1] << 8, a = alpha[p];
+            const unsigned x = c == 0 ? ((v >> 11) & 31) * 255 / 31 : c == 1 ? ((v >> 5) & 63) * 255 / 63
+                             : c == 2 ? (v & 31) * 255 / 31 : 255;
+            in[p] = (uint8_t)((x * a + 127) / 255);
+        }
+        yk_more_icon_scale(in, n, out[c], tmp);
+    }
+    uint8_t *da = dst + 2 * n * n;
+    for (int p = 0; p < n * n; p++) {
+        const unsigned a = out[3][p];
+        unsigned rgb[3];
+        for (int c = 0; c < 3; c++) {
+            const unsigned v = a ? (out[c][p] * 255u + a / 2) / a : 0;
+            rgb[c] = v > 255 ? 255 : v;
+        }
+        const uint16_t v = (uint16_t)(((rgb[0] & 0xF8) << 8) | ((rgb[1] & 0xFC) << 3) | (rgb[2] >> 3));
+        dst[2 * p] = (uint8_t)v, dst[2 * p + 1] = (uint8_t)(v >> 8);
+        da[p] = (uint8_t)a;
     }
 }
 

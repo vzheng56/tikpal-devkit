@@ -16,6 +16,8 @@
 // firmware cleans them up once a boot (yk_tf_fat_cleanup()), the system's or not.
 #define YK_TF_SYS_APPS "apps"
 #define YK_TF_SYS_BUDDY "buddy"
+#define YK_TF_SYS_ICON "icon"  // (Yay 0.3.4) the store's icons in colour of the apps on the card, for 「我的应用」 offline
+#define YK_TF_SYS_ICON_A8 "a8"  // (Yay 0.3.4) ... and their one-colour (A8) icons, of every app on the device
 
 #define YK_TF_NAME_MAX 31   // a slug, or a system directory's name
 #define YK_TF_REL_MAX 200   // what yk_tf_path() takes
@@ -97,6 +99,7 @@ typedef struct {
     bool opened;             // a mount has worked since this start
     bool not_fat;            // the last mount found no file system FatFs reads
     bool lent;               // lent to a computer by sector (the USB disk): transfers without a mount
+    bool absent;             // the last mount met nothing that answers: no card in, as far as can be told (no pin says so)
     uint8_t fails;           // in a row: a clean session clears them
     uint8_t restarts;
     uint8_t good;
@@ -119,6 +122,16 @@ yk_tf_go_t yk_tf_core_acquire(yk_tf_core_t *c, uint64_t now_ms, bool bluetooth, 
 
 /** After GO_MOUNT. ok: the first holder is counted. Not ok: one failure, unless a transfer already counted it. */
 void yk_tf_core_mounted(yk_tf_core_t *c, bool ok, uint64_t now_ms);
+
+/** yk_tf_card_look() (0.3.10): as yk_tf_core_acquire, for one that looks by itself time and again. A rest that came of
+ *  nothing answering does not turn it away: there is no card to rest, and one put in since is only found by a look. */
+yk_tf_go_t yk_tf_core_look(yk_tf_core_t *c, uint64_t now_ms, bool bluetooth, size_t internal_free);
+/** After GO_MOUNT, in place of yk_tf_core_mounted: nothing answered. A failure like any other, but a `look`'s never is
+ *  the one that sends the card to rest, and leaves a rest as it was. */
+void yk_tf_core_missed(yk_tf_core_t *c, bool look, uint64_t now_ms);
+/** A card answers (before its file system is read, and lent out). Where none did before: a card put in, its failures and
+ *  a rest that were nothing's are over. */
+void yk_tf_core_answered(yk_tf_core_t *c);
 
 /** One holder less. True when that was the last: unmount now. One too many does nothing. */
 bool yk_tf_core_release(yk_tf_core_t *c);

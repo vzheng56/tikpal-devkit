@@ -8,6 +8,7 @@
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -572,6 +573,7 @@ esp_err_t yk_wifi_reconnect(const char *why) {
     return ESP_OK;
 }
 
+
 esp_err_t yk_wifi_retry_now(const char *why) {
     if (phase != PH_WAIT || scanning) return ESP_ERR_INVALID_STATE;
     ESP_LOGI(TAG, "looking for a remembered network now (%s)", why ? why : "?");
@@ -579,8 +581,21 @@ esp_err_t yk_wifi_retry_now(const char *why) {
     return ESP_OK;
 }
 
+/** This task's stack is not in PSRAM. Starting reads and writes NVS (esp_wifi_init, the remembered networks), and a flash
+ *  operation turns the cache off: ESP-IDF asserts when the task's stack is in PSRAM then (cache_utils.c
+ *  esp_task_stack_is_sane_cache_disabled). 环境音 0.1.9 (11-30) restarted so on every first open; refused here instead. */
+static bool stack_internal(void) {
+    volatile int here = 0;
+    return !esp_ptr_external_ram((const void *)&here);
+}
+
 esp_err_t yk_wifi_start(void) {
     if (state != YK_WIFI_OFF) return ESP_OK;
+    if (!stack_internal()) {
+        printf("YK_WIFI start refused: called from a task whose stack is in PSRAM; start Wi-Fi from one whose stack is "
+               "in internal RAM\n");
+        return ESP_ERR_INVALID_STATE;
+    }
     yk_wifi_timing_begin(&timing, esp_timer_get_time());  // nothing else runs yet, and `lock` is still to come
     events = xEventGroupCreate();
     lock = xSemaphoreCreateMutex();
@@ -617,6 +632,8 @@ esp_err_t yk_wifi_start(void) {
     return ESP_OK;
 }
 
+
+
 void yk_wifi_set_awake(bool awake) {
     if (state == YK_WIFI_OFF || awake == ps_none) return;  // not started (asked again next time), or told already
     const esp_err_t err = esp_wifi_set_ps(awake ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
@@ -631,6 +648,8 @@ void yk_wifi_set_awake(bool awake) {
 }
 
 yk_wifi_state_t yk_wifi_state(void) { return state; }
+
+bool yk_wifi_known(void) { return known(); }
 
 uint8_t yk_wifi_last_reason(void) { return last_reason; }
 

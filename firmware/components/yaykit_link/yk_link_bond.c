@@ -18,11 +18,21 @@ yk_bond_action_t yk_bond_write(yk_bond_t *b, const yk_bond_addr_t *peer, bool *f
         if (first) *first = true;
         return YK_BOND_KEEP;
     }
-    if (yk_bond_same(peer, &b->phone) && !b->repairing) return YK_BOND_KEEP;
+    if (b->have && yk_bond_same(peer, &b->phone) && !b->repairing) return YK_BOND_KEEP;
     b->asking = true;
     b->asked = *peer;
     return YK_BOND_ASK;
 }
+
+yk_bond_action_t yk_bond_write_keys(yk_bond_t *b, const yk_bond_addr_t *peer, bool *first) {
+    if (!b->asking && b->have && yk_bond_same(peer, &b->phone)) b->repairing = true;  // never on its word
+    return yk_bond_write(b, peer, first);
+}
+
+bool yk_bond_trusted(const yk_bond_t *b, const yk_bond_addr_t *id) {
+    return !b->asking && b->have && yk_bond_same(id, &b->phone);
+}
+
 
 bool yk_bond_repair(yk_bond_t *b, const yk_bond_addr_t *peer) {
     if (!b->have || !yk_bond_same(peer, &b->phone)) return false;
@@ -42,4 +52,6 @@ bool yk_bond_answer(yk_bond_t *b, bool yes) {
     return true;
 }
 
-void yk_bond_forget(yk_bond_t *b) { yk_bond_init(b); }
+void yk_bond_forget(yk_bond_t *b) {
+    yk_bond_init(b);
+}

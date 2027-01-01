@@ -152,6 +152,9 @@ RECORD_CALL = re.compile(r'\byk_app_record\(\s*"([^"\\]*)"')
 NVS_CALL = re.compile(r'\bnvs_open\(\s*"([^"\\]*)"')
 
 problems, notes = [], []
+# How much of a launch param's description Tikpal Voice's model reads (apps/backend/src/voice/brain.ts PARAM_WORDS and
+# clip(): blanks run together, then past this many characters it reads the first PARAM_WORDS - 1 and "…").
+PARAM_WORDS = 40
 
 
 def bad(text):
@@ -1017,6 +1020,30 @@ def check_network(spec, sources):
             return
 
 
+# The screen is yaykit_app's from kit 1.17 (熄屏全系统统一, docs/delivery/2026-12-08-熄屏统一和深睡间隔.md 2 in
+# Tikpal's repository): the app's own C putting it out or lighting it, or comparing the idle with the screen-off time,
+# while yk_app_config_t.own_screen is not set, fights yaykit_app's. Said, never stopped: an app may only show the time.
+OWN_SCREEN = re.compile(r"\.\s*own_screen\s*=\s*(?:true|1)\b")
+SCREEN_CALLS = re.compile(r"\b(board_display_sleep|board_display_wake|yk_app_screen_off_s)\s*\(|\b(board_brightness_set)\s*\(\s*0\s*\)")
+
+
+def check_screen(sources):
+    """The app's own screen-off (kit 1.17) with no own_screen: said once, where first, with how many more."""
+    code = {path: c_names(text) for path, text in sorted(sources.items()) if C_FILE.search(path) and not HOST_TESTS.search(path)}
+    if any(OWN_SCREEN.search(text) for text in code.values()):
+        return
+    hits = [(path, line_of(text, m), m.group(1) or m.group(2)) for path, text in code.items() for m in SCREEN_CALLS.finditer(text)]
+    if not hits:
+        return
+    path, line, name = hits[0]
+    what = "把亮度设成 0" if name == "board_brightness_set" else f"调了 {name}()"
+    more = f"（还有 {len(hits) - 1} 处）" if len(hits) > 1 else ""
+    notes.append(f"提示：{path}:{line} {what}{more}，像是自己熄屏、点亮或比空闲时间：开发包 1.17 起熄屏归 yaykit_app，放着不动它替你熄，"
+                 "屏黑后按侧键叫醒的那一下只点亮、不交给你。要么删掉自己那段，马上熄、马上亮改用 yk_app_screen_off()、yk_app_screen_on()；"
+                 "要么在 yk_app_config_t 里设 .own_screen = true，照旧自己管。两样都不做，两边会抢着熄、抢着亮"
+                 "（devkit/docs/app-guide.md 第 3 节「熄屏」）。只是把息屏时间显示出来的，不用管")
+
+
 def first_arguments(code, name):
     """Each call of `name` in C (comments and strings blanked): where it starts and its first argument's text."""
     for m in re.finditer(rf"\b{re.escape(name)}\s*\(", code):
@@ -1253,6 +1280,17 @@ def check_kit_only(block, sources):
                 bad(f"{path}:{line_of(code, m)} 调了 {m.group(1)}()：{why.get('zh', '')}{fix.get('zh', '')}")
 
 
+def launch_param_hints(spec):
+    """A hint, not a problem: a launch param's description longer than the model reads (BOSS-1 12-10: world-radio's
+    category lost the words for news, music and favorites)."""
+    params = (spec.get("launch") or {}).get("params")
+    for name, p in (params.items() if isinstance(params, dict) else []):
+        text = " ".join(p.get("description").split()) if isinstance(p, dict) and isinstance(p.get("description"), str) else ""
+        if len(text) > PARAM_WORDS:
+            notes.append(f"提示：app.json 的 launch.params.{name} 的 description 有 {len(text)} 个字，伙伴的模型只读到"
+                         f"「{text[:PARAM_WORDS - 1]}…」。选项的意思写进前 {PARAM_WORDS} 个字，常用的放前面。")
+
+
 def check_manifest(spec, kit):
     for key in sorted(set(spec) - KEYS):
         bad(f"app.json 里有不认识的字段 {key}")
@@ -1298,6 +1336,7 @@ def check_manifest(spec, kit):
             for name, p in (launch.get("params") or {}).items():
                 if not isinstance(p, dict) or p.get("type") not in {"string", "number", "boolean"} or not p.get("description"):
                     bad(f"app.json 的 launch.params.{name} 要有 type（string、number、boolean）和 description")
+            launch_param_hints(spec)
     phrases_of("aliases", spec.get("aliases"), 8, 24)
     scenes = spec.get("scenes")
     if not isinstance(scenes, list) or not 1 <= len(scenes) <= 3 or set(scenes) - SCENES:
@@ -1449,6 +1488,7 @@ def main():
         if device:
             check_device(device, spec, sources)
         check_network(spec, sources)
+        check_screen(sources)
         if voice:
             check_own_actions(voice, spec, sources)
         if pins:

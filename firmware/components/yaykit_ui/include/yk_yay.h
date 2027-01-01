@@ -11,6 +11,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -109,6 +110,11 @@ int yk_yay_prescale(yk_yay_t *yay, yk_yay_pose_t pose, uint32_t paper, const uin
 bool yk_yay_prescale_stats(uint32_t *ready, uint32_t *bytes, uint32_t *made_ms);
 /** Every copy goes (a job going stops first), but one some Yay draws now (that one at the next drop). */
 void yk_yay_prescale_drop(void);
+
+/** The poses' pictures kept to be drawn again (the last eight asked for, PSRAM) that no Yay shows now given back, and their
+ *  bytes: for a page that is about to need the memory. A pose asked for again is made again (a few ms). Under
+ *  board_lock(). Only added (Yay 0.3.10; YK_API_LEVEL stays): nothing gives them back unasked, as before. */
+size_t yk_yay_spare(void);
 
 /** A buddy's pack (yk_figure.h) instead of the built-in Pip, on this Yay only, from now on and at once, without a fade.
  *  It draws the same poses at the same sizes from the pack; blinking and the mouth paste the pack's small blocks at

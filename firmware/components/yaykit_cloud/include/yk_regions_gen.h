@@ -33,6 +33,6 @@ static const yk_region_t YK_REGIONS[YK_REGION_COUNT] __attribute__((unused)) = {
         .device_origin = "https://device.tikpal.com.cn",
         .session_url = "wss://device.tikpal.com.cn/device/v1/session",
         .onboarding_url = "https://tikpal.cn/get?f=v",
-        .computer_url = "tikpal.cn/app/yay",
+        .computer_url = "tikpal.cn/yay",
     },
 };

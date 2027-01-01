@@ -27,9 +27,9 @@ bool yk_board_battery_known(int mv) { return mv >= 2500 && mv <= 4600; }
 int yk_board_battery_percent(int mv) {
     static const struct {
         int mv, pct;
-    } curve[] = {{YK_BOARD_BATT_EMPTY_MV, 0}, {YK_BOARD_BATT_FLOOR_MV, YK_BOARD_BATT_FLOOR_PCT}, {3650, 8}, {3700, 14},
-                 {3730, 20}, {3760, 26}, {3790, 32}, {3830, 44}, {3880, 55}, {3950, 67}, {4030, 79}, {4120, 91},
-                 {YK_BOARD_BATT_FULL_MV, 100}};  // the factory's ends (11-26), #3194's points in between, stretched
+    } curve[] = {{YK_BOARD_BATT_EMPTY_MV, 0}, {YK_BOARD_BATT_FLOOR_MV, YK_BOARD_BATT_FLOOR_PCT}, {3600, 4}, {3650, 11},
+                 {3700, 19}, {3730, 23}, {3760, 33}, {3790, 45}, {3830, 55}, {3880, 61}, {3950, 67}, {4030, 79},
+                 {4120, 91}, {YK_BOARD_BATT_FULL_MV, 100}};  // the factory's ends (11-26), the bench's middle (11-27)
     const int n = (int)(sizeof(curve) / sizeof(curve[0]));
     if (mv <= curve[0].mv) return 0;
     if (mv >= curve[n - 1].mv) return 100;
@@ -86,7 +86,13 @@ int yk_board_battery_level(int mv, bool charging) {
 
 bool yk_board_battery_full(int mv) { return mv >= YK_BOARD_BATT_TOP_MV; }
 
-void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, int sys) {
+int yk_board_charge_rise_mv(int charge_ma, int64_t plugged_ms) {
+    if (charge_ma < 0) return plugged_ms < YK_BOARD_RISE_WAIT_MS ? 0 : YK_BOARD_CHARGE_RISE_MV;
+    const int64_t rise = ((int64_t)charge_ma * YK_BOARD_CHARGE_MOHM + 500) / 1000;
+    return rise > YK_BOARD_CHARGE_RISE_MAX_MV ? YK_BOARD_CHARGE_RISE_MAX_MV : (int)rise;
+}
+
+void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, int sys, int charge_ma) {
     const bool first = !b->started;
     if (first || usb != b->usb) {  // started, plugged or unplugged: the voltage steps, so the average starts again
         b->count = b->next = 0;
@@ -98,14 +104,19 @@ void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, in
         b->usb = usb;
         b->started = true;
     }
+    const int64_t plugged = now_ms - b->plug_ms;
+    // This reading's rise, by its own current: the average of readings each with its own taken off, as the current
+    // comes up after the plugging (0 at first) and comes down at the end of the charge.
+    const int rise = b->rise_mv = usb ? yk_board_charge_rise_mv(charge_ma, plugged) : 0;
     b->ring[b->next] = mv;
+    b->rest[b->next] = mv - rise;
     b->next = (b->next + 1) % YK_BOARD_BATT_AVG;
     if (b->count < YK_BOARD_BATT_AVG) b->count++;
-    int sum = 0;
-    for (int i = 0; i < b->count; i++) sum += b->ring[i];
+    int sum = 0, rest_sum = 0;
+    for (int i = 0; i < b->count; i++) sum += b->ring[i], rest_sum += b->rest[i];
     const int avg = b->avg_mv = sum / b->count;
+    const int rest = b->rest_mv = rest_sum / b->count;
 
-    const int64_t plugged = now_ms - b->plug_ms;
     if (!usb) {
         b->state = YK_BOARD_BATT_DISCHARGING;
     } else if (sys < 0) {
@@ -120,8 +131,8 @@ void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, in
         const bool top = mv >= YK_BOARD_BATT_FULL_MV || avg >= YK_BOARD_BATT_FULL_MV;
         if (!on && plugged >= YK_BOARD_BATT_GRACE_MS && top) b->full = true;
         // Charging at the top a minute without a break: full too (YK_BOARD_BATT_TOP_HOLD_MS).
-        const bool held = on && plugged >= YK_BOARD_BATT_GRACE_MS && mv - YK_BOARD_CHARGE_RISE_MV >= YK_BOARD_BATT_FULL_MV &&
-                          avg - YK_BOARD_CHARGE_RISE_MV >= YK_BOARD_BATT_FULL_MV;
+        const bool held = on && plugged >= YK_BOARD_BATT_GRACE_MS && mv - rise >= YK_BOARD_BATT_FULL_MV &&
+                          rest >= YK_BOARD_BATT_FULL_MV;
         if (!held) b->top_held = false;
         else if (!b->top_held) b->top_held = true, b->top_ms = now_ms;
         else if (now_ms - b->top_ms >= YK_BOARD_BATT_TOP_HOLD_MS) b->full = true;
@@ -132,12 +143,12 @@ void yk_board_batt_feed(yk_board_batt_t *b, int64_t now_ms, int mv, bool usb, in
     }
     b->charging = b->state == YK_BOARD_BATT_CHARGING ||
                   (b->state == YK_BOARD_BATT_UNKNOWN && !yk_board_battery_full(avg));
-    b->low = b->charging && yk_board_battery_percent(avg - YK_BOARD_CHARGE_RISE_MV) < 1;  // the number's own reckoning
+    b->low = b->charging && yk_board_battery_percent(rest) < 1;  // the number's own reckoning
     if (usb && plugged >= YK_BOARD_BATT_NO_RISE_MS && avg < YK_BOARD_BATT_FAULT_MV) b->fault = YK_BOARD_BATT_FAULT_NO_RISE;
 
     // The guards' number: this reading alone, the charging rise taken off; on the battery, the resting curve as before.
-    b->level = yk_board_battery_percent(b->charging ? mv - YK_BOARD_CHARGE_RISE_MV : mv);
-    int target = yk_board_battery_percent(b->charging ? avg - YK_BOARD_CHARGE_RISE_MV : avg);
+    b->level = yk_board_battery_percent(b->charging ? mv - rise : mv);
+    int target = yk_board_battery_percent(b->charging ? rest : avg);
     if (b->state == YK_BOARD_BATT_FULL) target = 100;
     else if (usb && target > 99) target = 99;  // 100 only once the chip says full
     if (first) {
@@ -219,6 +230,7 @@ int yk_board_pref_default(yk_pref_t which) {
     case YK_PREF_BRIGHTNESS: return 80;
     case YK_PREF_BUDDY: return 0;  // Pip
     case YK_PREF_COLORWAY: return 0;  // the original
+    case YK_PREF_IDLE_RULES: return 0;  // the rules before 0.3.5 (never told, or an older Yay)
     default: return 30;  // the screen off after 30 s (P22; 180 before)
     }
 }
@@ -229,6 +241,7 @@ int yk_board_pref_clamp(yk_pref_t which, int v) {
     case YK_PREF_BRIGHTNESS: return v < 5 ? 5 : v > 100 ? 100 : v;
     case YK_PREF_BUDDY: return v == 0 || (v >= 3 && v <= 6) ? v : 0;  // not a neighbour: one it does not know is Pip
     case YK_PREF_COLORWAY: return v >= 0 && v <= 4 ? v : 0;  // one a newer firmware wrote: the original here
+    case YK_PREF_IDLE_RULES: return v == 1 ? 1 : 0;  // rules this build does not know: the ones before
     default: return v <= 0 ? 0 : v < 15 ? 15 : v > 3600 ? 3600 : v;
     }
 }

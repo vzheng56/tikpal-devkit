@@ -14,6 +14,28 @@
 static const char *TAG = "yk_catalog";
 
 #define SECTOR 4096
+// Reads into PSRAM go through an internal buffer as big as each read, up to 16 KB (esp_flash_read's MAX_READ_CHUNK,
+// spi_flash_os_func_app.c get_buffer_malloc): an ARGB8888 icon read whole took 16 KB of internal RAM for that moment,
+// 12 KB past an A8 one's (B-038, 固件总策划 12-02: internal_min 12.5 KB lower as the catalog was written). Icons and
+// the comparison with what is on flash are read in pieces of this, as an A8 icon always was.
+#define PIECE 4096
+
+/** `size` bytes at `at` into `buf`, PIECE at a time (the flash driver's internal buffer no bigger than that). */
+static esp_err_t read_pieces(const esp_partition_t *p, size_t at, uint8_t *buf, size_t size) {
+    esp_err_t err = ESP_OK;
+    for (size_t done = 0; err == ESP_OK && done < size; done += PIECE)
+        err = esp_partition_read(p, at + done, buf + done, size - done < PIECE ? size - done : PIECE);
+    return err;
+}
+
+/** Whether flash has these very bytes at `at`, read PIECE at a time into `buf`. A read that fails: not (it is written). */
+static bool on_flash(const esp_partition_t *p, size_t at, const uint8_t *want, size_t size, uint8_t *buf) {
+    for (size_t done = 0; done < size; done += PIECE) {
+        const size_t n = size - done < PIECE ? size - done : PIECE;
+        if (esp_partition_read(p, at + done, buf, n) != ESP_OK || memcmp(buf, want + done, n)) return false;
+    }
+    return true;
+}
 
 static SemaphoreHandle_t s_lock;
 static portMUX_TYPE s_once = portMUX_INITIALIZER_UNLOCKED;
@@ -70,29 +92,29 @@ esp_err_t yk_catalog_icon(const yk_catalog_entry_t *e, uint8_t *buf, size_t size
     if (!bytes) return ESP_ERR_NOT_FOUND;
     if (!p || !buf || size < bytes) return ESP_ERR_INVALID_ARG;
     if (!lock()) return ESP_ERR_TIMEOUT;
-    esp_err_t err = esp_partition_read(p, e->icon_offset, buf, bytes);
+    esp_err_t err = read_pieces(p, e->icon_offset, buf, bytes);
     unlock();
     if (err == ESP_OK && yk_catalog_crc32(0, buf, bytes) != e->icon_crc) err = ESP_ERR_INVALID_CRC;
     return err;
 }
 
-/** With the lock; img and old are YK_CATALOG_REGION bytes of scratch, two[] two catalogs' (PSRAM: ~2.1 KB together,
- *  not on the caller's stack). */
+/** With the lock; img is `size` bytes of scratch (yk_catalog_bytes), old PIECE, two[] two catalogs' (PSRAM: ~2.1 KB
+ *  together, not on the caller's stack). */
 static esp_err_t write_locked(const esp_partition_t *p, const yk_catalog_t *cat, const uint8_t *const icons[],
-                              uint8_t *img, uint8_t *old, yk_catalog_t *two) {
+                              uint8_t *img, size_t size, uint8_t *old, yk_catalog_t *two) {
     yk_catalog_t *next = &two[0], *was = &two[1];
     *next = *cat;
     uint32_t len, crc;
     const bool had = esp_partition_read(p, 0, old, YK_CATALOG_HEADER) == ESP_OK &&
                      yk_catalog_decode_header(old, was, &len, &crc);
     if (had) next->seq = was->seq + 1;
-    const size_t used = yk_catalog_encode(next, icons, img, YK_CATALOG_REGION);
+    const size_t used = yk_catalog_encode(next, icons, img, size);
     if (!used) return ESP_ERR_INVALID_ARG;
     // The same apps, names and icons as on flash: nothing to write (no erase, no wear). The header's sequence
     // number and time do not count; its table CRC and language do.
     if (had && was->count == next->count && crc == yk_catalog_crc32(0, img + YK_CATALOG_TABLE_AT, len) &&
-        !strcmp(was->lang, next->lang) && esp_partition_read(p, YK_CATALOG_TABLE_AT, old, used - YK_CATALOG_TABLE_AT) == ESP_OK &&
-        !memcmp(old, img + YK_CATALOG_TABLE_AT, used - YK_CATALOG_TABLE_AT)) {
+        !strcmp(was->lang, next->lang) &&
+        on_flash(p, YK_CATALOG_TABLE_AT, img + YK_CATALOG_TABLE_AT, used - YK_CATALOG_TABLE_AT, old)) {
         ESP_LOGI(TAG, "unchanged (%d apps)", next->count);
         return ESP_OK;
     }
@@ -110,14 +132,16 @@ esp_err_t yk_catalog_write(const yk_catalog_t *cat, const uint8_t *const icons[]
     const esp_partition_t *p = part();
     if (!p) return ESP_ERR_NOT_FOUND;
     if (!cat) return ESP_ERR_INVALID_ARG;
-    uint8_t *img = heap_caps_malloc(YK_CATALOG_REGION, MALLOC_CAP_SPIRAM);
-    uint8_t *old = heap_caps_malloc(YK_CATALOG_REGION, MALLOC_CAP_SPIRAM);
+    const size_t size = yk_catalog_bytes(cat);
+    if (!size) return ESP_ERR_INVALID_ARG;
+    uint8_t *img = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    uint8_t *old = heap_caps_malloc(PIECE, MALLOC_CAP_SPIRAM);
     yk_catalog_t *two = heap_caps_malloc(2 * sizeof(yk_catalog_t), MALLOC_CAP_SPIRAM);
     esp_err_t err = ESP_ERR_NO_MEM;
     if (img && old && two) {
         err = ESP_ERR_TIMEOUT;
         if (lock()) {
-            err = write_locked(p, cat, icons, img, old, two);
+            err = write_locked(p, cat, icons, img, size, old, two);
             unlock();
         }
     }

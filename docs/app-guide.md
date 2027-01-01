@@ -32,7 +32,7 @@
 | 颜色 | 只用 `yk_round.h` 的主题色（同一目录的 `yk_theme.h` 是底层的设计令牌，数值和设计规范不完全一样，别直接用）（底 `#171C19`、珊瑚 `#DF795D`、鼠尾草 `#9FB38C`、文字 `#FAF7EF` / `#A5AA9E` / `#737A70`），不写死颜色；要沉浸感可以纯黑底。**不用蓝色** |
 | 字 | 共享字体（`cjk_font_get(px)`）；字号用 `yk_round.h` 的常量：正文和字幕 22–24（三行放不下时可以用 20，`YK_SIZE_SUBTITLE_SMALL`），状态行 18，提示和说明 16（`YK_SIZE_MIN`，不再更小）；不为塞字缩字 |
 | 布局 | 文字和能点的东西放在半径 200 的安全圆里（`YK_R_CONTENT`）；顶部状态 y 46–70，底部提示 y 390 |
-| 侧键 | 按住、短按交给你的代码处理，但意思照[设计规范](round-screen-design.md)：短按停下或返回上一层，主界面息屏；按住用来说话，或者结束练习。双击归系统。 |
+| 侧键 | 按住、短按交给你的代码处理，但意思照[设计规范](round-screen-design.md)：短按停下或返回上一层，主界面息屏（`yk_app_screen_off()`，第 3 节「熄屏」）；按住用来说话，或者结束练习。双击归系统。屏黑着时的短按、按住怎么交给你，见第 3 节「熄屏」。 |
 | 说话的样子 | 在听用鼠尾草外圈，等用户用珊瑚色；说人话，不显示错误码 |
 | 伙伴这个角色 | 要出现就用 `yk_yay` 画，不自己画别的角色。1.10 起 `yk_yay` 画的就是用户选的伙伴（Pip、Mote、Dial、Bloom），不用写代码；只有应用本身要展示某一个伙伴时，才用 `yk_yay_buddy()` 指定（`yk_yay.h`，第 9 节 1.10）。界面上要说名字用 `yk_ui_buddy_name()` |
 | 网络 | 不做配网；没网时提示「回 Tikpal 设置网络」（`yk_notice_net()`） |
@@ -54,8 +54,9 @@
 | 启动分区 | `yaykit_app` | 回主固件用 `yk_return_home()`，不直接调 `esp_ota_set_boot_partition` |
 | 姿态（QMI8658） | `yaykit_motion` | 取事件（`yk_motion_take` 或 `on_event`）、读状态（`yk_motion_state`），不自己读传感器；`permissions.device` 写 `motion`。见下面「姿态」 |
 | 振动马达（GPIO46） | `yaykit_haptic`（1.11 起） | `yk_haptic_play()` 放五种振法，多强由用户的设置定；不自己用 `gpio_*`、LEDC 碰 GPIO46；`permissions.device` 写 `vibration`。见下面「振动」 |
+| 屏幕熄、亮 | `yaykit_app`（1.17 起） | 放着不动它替你熄；要马上熄、马上亮用 `yk_app_screen_off()`、`yk_app_screen_on()`，不直接调 `board_display_sleep()`、`board_display_wake()`。见下面「熄屏」 |
 | 电量、USB 供电 | `yaykit_board` | `board_battery()`；电量太低时睡下去归 `yaykit_app`（1.6 起，见第 9 节），你不用自己做 |
-| 音量、亮度、息屏时间、伙伴 | `yaykit_board`（全设备共用，存在 `yk_pref`） | 经 `yaykit_app` 用（1.6 起）：`yk_app_brightness()`、`yk_app_screen_off_s()`、`yk_app_volume()` / `yk_app_set_volume()`，跟主固件的设置走，低电量的上限也算在里面；应用里调了音量用 `yk_app_set_volume()` 写回。`board_pref_*()` 照旧能用，只是不带低电量的上限。伙伴只读（`yk_ui_buddy_name()`）；伙伴图包在 `models` 分区里（伙伴区、Pip 格），只归主固件写，应用写它过不了审 |
+| 音量、亮度、息屏时间、伙伴 | `yaykit_board`（全设备共用，存在 `yk_pref`） | 经 `yaykit_app` 用（1.6 起）：`yk_app_brightness()`、`yk_app_screen_off_s()`、`yk_app_volume()` / `yk_app_set_volume()`，跟主固件的设置走，低电量的上限也算在里面。1.17 起按息屏时间熄屏归 `yaykit_app`，你不用自己比（下面「熄屏」）；应用里调了音量用 `yk_app_set_volume()` 写回。`board_pref_*()` 照旧能用，只是不带低电量的上限。伙伴只读（`yk_ui_buddy_name()`）；伙伴图包在 `models` 分区里（伙伴区、Pip 格），只归主固件写，应用写它过不了审 |
 | TF 卡 | `yaykit_tf`（1.10 起） | 自己的目录读写（要写 `tf_card`）；四个共享文件夹只读，要申请（`permissions.folders`）。见下面「存储卡和共享文件夹」 |
 
 **NVS**：你的设置放在自己的命名空间 `yk_<简称>`。简称就是 slug 去掉连字符（`night-light` 的简称是 `nightlight`，命名空间 `yk_nightlight`），记录种类、命令名前面的也是它；NVS 最长 15 个字符，超了就截到 15。`./kit check` 和审核都照这个核，`nvs_open` 打开别的名字会被拦下。别的命名空间只读或者不碰（`yk_sys` 归 `yaykit_app`，`yk_pref` 用 `yk_app_*()` 或 `board_pref_*()`）。**绝不调用 `nvs_flash_erase()`**：NVS 出错时记日志、照常跑。
@@ -182,6 +183,42 @@ Tikpal Voice 里有一个振动马达（GPIO46），开发包 1.11 起只经 `ya
 - **这些时候不振**（`yk_haptic_play()` 回 `ESP_ERR_NOT_ALLOWED`，组件自己管，不用另做）：用户关了振动；麦克风开着（录音、按住说话：马达的嗡声会进麦克风）；正在装应用；电量低。马达关了还要转 150–250 ms，开麦克风的那一下别振。
 - **GPIO46 不自己碰**：它是启动采样脚，复位时必须是低；离开、重启、电量低睡下前，组件都先停振。不用 `gpio_*`（`GPIO_NUM_46`、`BIT64(46)`、`1ULL << 46`）或 LEDC（`.gpio_num = 46`、`ledc_set_pin`）驱动它，`./kit check` 和审核挡。自己调 `esp_deep_sleep_start()` 的，先 `yk_haptic_stop()`。
 
+### 熄屏
+
+熄屏跟 Tikpal 主固件是一套规矩：用户在设置里选的「息屏」时间（15 秒、30 秒、1 分钟，或者「不关」），在你的应用里也算。开发包 1.17 起，这件事由 `yaykit_app` 来做，应用不用自己写。
+
+- **默认**：`yk_app_ready()` 以后，没人碰满息屏时间就熄屏，熄的样子跟主固件一样。息屏时间就是 `yk_app_screen_off_s()`：没插电、电量低时是 15 秒，选了「不关」是 0，不熄。点屏、按侧键、`yk_app_input()` 都算有人碰，拔掉 USB 线也算。
+- **点亮**：屏黑以后点屏没反应，只有侧键能叫醒，跟主固件一样；只有刚开始熄、屏还在淡出的那 240 毫秒里，碰一下屏会亮回来。叫醒屏的那一下只点亮，不交给你的代码，`on_key` 和 LVGL 事件都收不到。应用环、系统下拉、应用码弹出来时，屏也会亮。
+- **黑着屏按侧键**：
+  - 按下先压着，不交给你；
+  - 按满你的 `hold_ms`（`yk_key_config_t`，不设是 300 ms），`yaykit_app` 补发「按下」，再照常交「按住」和「松开」。所以会说话的应用黑着屏也能按住说，只是比亮屏时晚一个 `hold_ms` 开麦；
+  - 没按满就松开，算短按：按下、松开、单击都不交给你，只点亮；
+  - 双击照常开应用环，屏也点亮；
+  - 设了 `own_screen` 的应用，这些事件照常全交给你。
+- **马上熄、马上亮**：
+  - 主界面短按侧键息屏（[设计规范](round-screen-design.md)第 6 节）、扣下、练完要黑屏的，调 `yk_app_screen_off()`；
+  - 黑着屏到点了、来了要看的东西，调 `yk_app_screen_on()`，这也算一次有人碰；
+  - 不直接调 `board_display_sleep()`、`board_display_wake()`，也不把亮度设成 0。那样 `yaykit_app` 不知道屏黑了：叫醒屏的那一下会交给你的代码，空闲也算不对。
+- **熄了、亮了**：用 `yk_app_on_screen(fn, ctx)` 登记一次。屏熄了、亮了时它告诉你（`lit`），你拿它停动画、降帧率，亮了再接着画。
+- **在哪调**：
+  - `yk_app_screen_off()`、`yk_app_screen_on()`、`yk_app_keep_awake()`、`yk_app_keep_screen_on()` 哪个任务都能调，拿没拿 `board_lock()` 都行。它们只记下要求，由 `yaykit_app` 的 LVGL 定时器每 0.1 秒做一次，所以最多晚 0.1 秒生效。
+  - `yk_app_on_screen()` 的回调在 LVGL 任务里、拿着板子锁调，可以直接改 LVGL 对象；不能在里面等，也不能联网、读写 Flash。
+- **要常亮**：调 `yk_app_keep_screen_on(true)`，只在用户正在看的时候开着（亮着的小夜灯、一轮练习、亮着的码），做完关掉（[审核规则 F-07](review-rules.md)）。开着时不熄屏，也不回主固件。
+- **黑着屏还在干活**：倒计时、传东西这类黑着屏在做事、又没放声音没开麦的，调 `yk_app_keep_awake(true)`，做完关掉。屏照样按时间熄，只是不回主固件。也只在真在做事时开（F-07）。
+  - **麦克风开着**：`yaykit_app` 自己当成在干活，没有上限。录音不会被切，不用为这个调 `yk_app_keep_awake`。
+  - **在放声音**（`yaykit_speak` 说话、音效）：正在放就不回主固件；停顿不到 2 秒算同一段；一段满 5 秒，放完以后的 30 分钟从段尾算起，短于 5 秒的不往后推；只靠放声音撑着的，最多撑到最后一次有人碰以后 2 小时，到了照样回主固件。
+  - 所以电台、助眠这类黑着屏要一直放、可能超过 2 小时的，自己调 `yk_app_keep_awake(true)`。自己调的不受这些限制。
+- **30 分钟没人用就回主固件**（Tikpal 主固件 0.3.5 起陆续打开，没打开的设备上不回；两种情况你的应用都要能对付）：同时满足下面几条，`yaykit_app` 先跑你登记的收尾（`yk_app_on_leave`），再回主固件，由主固件睡下去。用户下次按侧键，看到的是主固件。回的时候 `yaykit_app` 用 `yk_return_home_with("idle", …)`，带上没人碰的秒数，主固件知道是闲着回来的，回来直接黑着屏睡，不打招呼；主固件用不了时，照平常去恢复器。这一步你的应用不用自己调。
+  - 没插电；
+  - 30 分钟没人碰（满 5 秒的一段声音放完以后，从段尾算起）；
+  - 没开常亮，也不在干活：没开 `yk_app_keep_awake`、麦克风没开、没在放声音（上一条；只靠放声音的到 2 小时就不算了）；
+  - 屏已经黑了：只对交给 `yaykit_app` 管屏的应用；设了 `own_screen` 的只看 30 分钟没人碰。
+- **自己管屏**：要自己决定什么时候熄、怎么熄的（比如淡出，或者计时页只调暗），在 `yk_app_config_t` 里设 `own_screen = true`。这样 `yaykit_app` 不替你熄屏，屏黑以后的第一下也照常交给你。空闲照样替你算，30 分钟回主固件也照样管。自己管也要跟着 `yk_app_screen_off_s()` 熄。
+- **1.16 以前写的应用**：自己拿 `yk_app_screen_off_s()` 比空闲、自己调 `board_display_sleep()` 的，用 1.17 重编之前，两条路选一条：
+  - 删掉自己那段，改用上面几个；
+  - 设 `own_screen = true`，照旧自己管。
+  两样都不做，`yaykit_app` 和你的代码会抢着熄、抢着亮，`./kit check` 看到会提醒。不重编的应用照旧跑，屏怎么熄还是你原来写的那样。
+
 ## 4. 启动顺序
 
 照模板（`main/main.c`）的顺序，按需取用，顺序不变：
@@ -250,7 +287,7 @@ yk_app_set_result_summary("计时 10 分钟，完成了", &s, NULL);
 ```c
 static bool on_key(const yk_key_event_t *e, void *ctx) {
     switch (e->type) {
-    case YK_KEY_TAP:  /* 短按：停下或返回上一层，主界面息屏 */ return true;
+    case YK_KEY_TAP:  /* 短按：停下或返回上一层，主界面息屏 yk_app_screen_off() */ return true;
     case YK_KEY_HOLD: /* 按住：说话，或者结束练习 */ return true;
     default: return false;
     }
@@ -258,6 +295,7 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 ```
 
 - 返回 `true` 表示「这一下我用了」。
+- 屏黑着时：短按只点亮，你收不到；按住要按满 `hold_ms` 才交给你，前面补一个「按下」；设了 `own_screen` 的照常全收到（第 3 节「熄屏」）。
 - 双击留给系统（应用环）。真要用双击，在 `yk_app_config_t` 里设 `own_double`，并且另给一个回到主固件的办法。
 - **双击屏幕开应用环**（开发包 1.11 起，Tikpal 主固件 0.1.22 起，要自己打开）：在 `yk_app_config_t` 里设 `double_tap_ring = true`，双击屏幕就跟双击侧键一样开应用环，两下你都收不到。默认关：关着时屏幕上的每一下都是你的，双击也照常交给你自己处理，跟以前一样。
   - 怎么算双击：两下都是「点一下」（下面「屏幕上点一下」：抬起时离按下的地方 10 px 以内、没滑、按着不到 1.5 秒），第二下按下离第一下抬起不到 450 ms、离第一下按下的地方不到 40 px，中间没按过别的。
@@ -287,8 +325,8 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 
 | 组件 | 做什么 | 常用 |
 |---|---|---|
-| `yaykit_app` | 生命周期、启动参数、结果、记录、应用环、共享设置、电量保护 | `yk_app_start`、`yk_app_ready`、`yk_app_launch`、`yk_app_on_key`、`yk_app_on_leave`、`yk_app_set_result_summary`、`yk_app_record`、`yk_return_home`、`yk_app_brightness`、`yk_app_screen_off_s`、`yk_app_english` |
-| `yaykit_board` | 屏幕、触摸、时钟、音频芯片、电量、共享设置、字体 | `board_display_start_opts`、`board_lock`、`board_battery`、`board_pref_*`、`board_display_sleep/wake`、`cjk_font_get` |
+| `yaykit_app` | 生命周期、启动参数、结果、记录、应用环、共享设置、电量保护 | `yk_app_start`、`yk_app_ready`、`yk_app_launch`、`yk_app_on_key`、`yk_app_on_leave`、`yk_app_set_result_summary`、`yk_app_record`、`yk_return_home`、`yk_app_brightness`、`yk_app_screen_off_s`、`yk_app_english`；熄屏（1.17 起）：`yk_app_screen_off`、`yk_app_screen_on`、`yk_app_on_screen`、`yk_app_keep_screen_on`、`yk_app_keep_awake` |
+| `yaykit_board` | 屏幕、触摸、时钟、音频芯片、电量、共享设置、字体 | `board_display_start_opts`、`board_lock`、`board_battery`、`board_pref_*`、`cjk_font_get`（熄屏、点亮用 `yaykit_app` 的，不直接调 `board_display_sleep/wake`） |
 | `yaykit_key` | 侧键状态机 | `yk_key_init`（用 `yk_app_on_key` 订阅） |
 | `yaykit_ui` | 主题、边缘环、伙伴、字幕、提示、进出、截图 | `yk_round.h`、`yk_rim_*`、`yk_yay_*`（`yk_yay_buddy` 指定伙伴）、`yk_caption_*`、`yk_notice_*`、`yk_hint_*`、`yk_ui_buddy_name`、`yk_ui_register_snapshot` |
 | `yaykit_link` | 设备 ID、USB 控制台、`yk cmd`；不配对的蓝牙口（1.11 起，要申请，暂未开放） | `yk_link_init`、`yk_link_register_console`、`yk_link_device_id`；`yk_link_keep_start_unpaired`、`yk_link_keep_send`、`yk_link_unpaired_key_state`、`yk_link_unpaired_refresh`、`yk_link_keep_mark` |
@@ -340,6 +378,31 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 ### 更新记录
 
 只记组件（`firmware/`）的变化和换版本要做的事；别的文档和工具的改动看开发包仓库的提交。
+
+**1.17**（接口级别还是 7，函数和类型只加不改；系统字表去掉了 6 个名字，见下）：
+
+- **应用环分块读取彩色图标**。每张 64 × 64 的彩色图标由一次读 16 KiB 改为分四次读，每次 4 KiB，减少打开应用环时读取 Flash 所需的临时内部 RAM。原有扩展需要用新开发包重新编译。复测时请在首次双击打开应用环后再查 `heap.internalMinSinceReady`。
+- **熄屏归 `yaykit_app`**：放着不动满主固件的息屏时间，`yaykit_app` 替你熄屏；屏黑以后点屏没反应，按侧键叫醒，这一下只点亮，不交给你的代码。新加的接口：
+  - `yk_app_screen_off()`、`yk_app_screen_on()`：马上熄、马上亮；
+  - `yk_app_on_screen()`：熄了、亮了时告诉你；
+  - `yk_app_keep_awake()`：黑着屏还在干活；
+  - `yk_app_config_t.own_screen`：自己管屏。
+  没插电、30 分钟没人用，`yaykit_app` 会回主固件，由主固件睡下去（Tikpal 主固件 0.3.5 起陆续打开，没打开的设备上不回；两种情况你的应用都要能对付）。细节见第 3 节「熄屏」。
+- **点数用完，能说哪天恢复**：`yk_notice_no_credits()`（`yk_notice.h`）给出「点数用完了，周四恢复」这样一句，中英文都有。恢复时间用平台给的那个：`yaykit_talk` 的 `YK_TALK_EV_END` 带的 `reset_at`，或者 `yk_cloud_me()` 的 `reset_at`；没有就传 `NULL`，说「点数用完了」。得到的字当 `yk_notice_show()` 的 `override` 传进去。
+- **配没配过 Wi-Fi**：`yk_wifi_known()`（`yaykit_wifi.h`），要在 `yk_wifi_start()` 以后问。
+- **头文件里还多了一批主固件自己用的，应用别用**：
+  - `./kit check` 会挡的：`yk_install_keys_off_*`、`yk_install_key_off_*`、`board_pref_set_idle_rules()`、`board_rtc_dev_*`、`yk_wifi_dev_*`、`yk_more_dev_*`、`yk_cloud_wake()`、`yk_cloud_wake_pass()`。
+  - 不挡、但以后会变的：`yk_more_*` 和 `yk_apps_*` 里新加的、`yk_band_box()`、`board_lcd_timing()`、`board_direct_halves()`、`board_direct_send()`、`yk_session_quick_pong()`、`yk_cloud_get_on()`、`yk_cloud_apps_with()`、`yk_cloud_apps_while()`、`yk_buddy_load_slot_into()`、`yk_yay_spare()`。
+- `yaykit_cloud`、`yaykit_install`、`yaykit_link`、`yaykit_session`、`yaykit_wifi` 五个组件自带的主机测试不再随开发包给。`./kit test` 跑的是你应用自己的测试，不受影响。
+- **系统字表去掉了 6 个名字**（`yk_strings.h`）。应用直接用了的，换 1.17 重编会报找不到这个名字：
+  - `YK_STR_YAYKIT_SHEET_LEFT_TODAY`（「今天还能用」）：改用 `YK_STR_YAYKIT_SHEET_LEFT`。
+  - `YK_STR_YAYKIT_HOME_BACK_AT_MIDNIGHT`（「明早 0 点恢复」）：改用 `yk_notice_no_credits()`，它照平台给的恢复时间说是哪天。
+  - `YK_STR_YAYKIT_INSTALL_REPLACE_ASK`、`YK_STR_YAYKIT_INSTALL_REPLACE_NO`、`YK_STR_YAYKIT_INSTALL_REPLACE_WHY`、`YK_STR_YAYKIT_INSTALL_REPLACE_YES`（装应用时问「换掉」的四句，系统已经不问了）：没有替代，用应用自己的字。
+- **换过来要做的**：
+  - 原来不熄屏的应用，重编以后会按息屏时间熄。要一直亮着的，在亮着的那段时间开 `yk_app_keep_screen_on(true)`。
+  - 黑着屏倒计时、传东西这类没放声音、也没开麦的，加 `yk_app_keep_awake(true)`，不然 30 分钟会回主固件。`yaykit_app` 自己把在放的声音和开着的麦克风算作在干活：开着麦（录音）没有上限，不用加；只靠放声音的最多撑到最后一次有人碰以后 2 小时，电台、助眠这类一直放的，一定自己开。
+  - 自己比空闲、自己熄屏的：删掉自己那段，或者设 `own_screen = true`。`./kit check` 看到 `board_display_sleep()`、`board_display_wake()`、亮度设 0、自己读 `yk_app_screen_off_s()`，又没设 `own_screen`，会提醒。
+- **模板**：`tick()` 里短按改调 `yk_app_screen_off()`，删掉了自己点亮的那段；加了 `yk_app_on_screen()`。老应用照着改不是必须的，上面「换过来要做的」做到就行。
 
 **1.16**（接口级别还是 7。组件只改了 `yaykit_cloud`、`yaykit_audio` 两个，别的跟 1.13–1.15 一样，是 Tikpal 主固件 0.3.1 那版）：
 
@@ -482,7 +545,7 @@ static bool on_key(const yk_key_event_t *e, void *ctx) {
 
 - **换过来要改 `minYay`**：`./kit version` 的 `yay` 是 0.1.12，`./kit check` 要 `app.json` 的 `minYay` 至少是它，改成 `"0.1.12"`。`apiLevel` 照旧写 3。
 - **跟主固件的设置走**（`yaykit_app.h`；规则在新头文件 `yk_app_power.h`，纯 C，有主机测试）：`yk_app_settings(&s)` 一次拿全（音量、亮度、息屏时间、是不是英文），也可以单拿 `yk_app_brightness()`、`yk_app_screen_off_s()`（0 = 不息屏）、`yk_app_volume()`、`yk_app_english()`、`yk_app_locale()`。在主固件里改的，进你的应用就是这个值；低电量（没插电、这次放电到过 15%）时亮度最多 60%、15 秒息屏，和主固件一样。都在 `yk_app_start()` 之后调。
-  - 开屏和 `board_display_wake()` 用 `yk_app_brightness()`，不再传 -1；比空闲时间时每次问 `yk_app_screen_off_s()`（调用本身不读 Flash，每帧问也行）。
+  - 开屏和 `board_display_wake()` 用 `yk_app_brightness()`，不再传 -1；比空闲时间时每次问 `yk_app_screen_off_s()`（调用本身不读 Flash，每帧问也行）。1.17 起熄屏归 `yaykit_app`，不用自己比了，见 1.17。
   - 应用里调了音量：`yk_app_set_volume(level)` 写回共享设置，回到主固件也是这个值（只改存的值，扬声器还是自己 `yk_speak_volume()`）。
   - 正在做不能息屏的事（一局、一段录音）：`yk_app_keep_screen_on(true)`，做完关掉；开着时 `yk_app_screen_off_s()` 回 0。
   - 手机经 `yaykit_talk` 改了设置（`YK_TALK_EV_SETTING`）：调 `yk_app_settings_reload()` 马上生效。

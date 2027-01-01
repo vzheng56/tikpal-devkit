@@ -78,8 +78,11 @@ esp_err_t yk_catalog_icon(const yk_catalog_entry_t *e, uint8_t *buf, size_t size
 /** Yay only: replaces the catalog. icons[i] are app[i]'s pixels in its format (NULL with YK_ICON_NONE).
  *  The same content as on flash already: nothing is written. Otherwise it erases what it uses (up to 136 KB; the
  *  installer measured about 0.25 s per 64 KB, both cores stalling briefly), so call it from a task, not while
- *  something animates. */
+ *  something animates. ESP_ERR_NO_MEM: nothing looked at nor written, flash as it was; it takes one block of PSRAM of
+ *  yk_catalog_bytes() and 6 KB more (0.3.10: two of 256 KB before, not to be had once in eleven times). */
 esp_err_t yk_catalog_write(const yk_catalog_t *cat, const uint8_t *const icons[]);
+/** Yay only: what `cat` with its icons takes on flash, from its start (0: more than there is, or no catalog). */
+size_t yk_catalog_bytes(const yk_catalog_t *cat);
 /** Development: forgets the catalog (erases the header). */
 esp_err_t yk_catalog_clear(void);
 

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "yk_band.h"
 #include "yk_mark_fit.h"
 #include "yk_round.h"
 #include "yk_ui_logic.h"
@@ -307,6 +308,86 @@ static void test_notices(void) {
     CHECK(yk_notice_net(&net, false, 31000) == YK_NOTICE_OFFLINE);
     CHECK(yk_notice_net(&net, true, 32000) == YK_NOTICE_NONE);
     CHECK(yk_notice_net(&net, false, 35000) == YK_NOTICE_CONNECTING);
+    // 点数周清 (2026-12-14 方案第八节): no 「今天」 in the table's line any more.
+    CHECK(!strcmp(yk_notice_spec(YK_NOTICE_NO_CREDITS)->zh, "点数用完了") &&
+          !strcmp(yk_notice_text(YK_NOTICE_NO_CREDITS, false), "点数用完了"));
+}
+
+// 点数周清 (yk_notice.h, 方案第八节): when the points come back, from the platform's resetAt.
+static void test_credits_back(void) {
+    // resetAt as the platform writes it (toISOString: Z, milliseconds) and with an offset (/me): Thursday 2026-12-17,
+    // Beijing's midnight.
+    const int64_t thu = 1797436800;
+    CHECK(yk_credits_reset_s("2026-12-16T16:00:00.000Z") == thu);
+    CHECK(yk_credits_reset_s("2026-12-16T16:00:00Z") == thu);
+    CHECK(yk_credits_reset_s("2026-12-17T00:00:00+08:00") == thu);
+    CHECK(yk_credits_reset_s("2026-12-17T00:00:00.5+08:00") == thu);
+    CHECK(yk_credits_reset_s("2026-12-16T11:00:00-05:00") == thu);
+    CHECK(yk_credits_reset_s("2026-10-18T16:00:00.000Z") == 1792339200);  // the old daily reset, as the tests have it
+    static const char *const NOT_TIMES[] = {
+        "", "2026-12-16", "2026-12-16 16:00:00Z", "2026-12-16T16:00:00", "2026-12-16T16:00:00+0800",
+        "2026-12-16T16:00:00.Z", "2026-12-16T16:00:00Zx", "2026-13-16T16:00:00Z", "2026-12-16T24:00:00Z",
+        "2026-12-16T16:00:00+08:00x", "20261216T160000Z---",
+    };
+    CHECK(yk_credits_reset_s(NULL) == 0);
+    for (size_t i = 0; i < sizeof(NOT_TIMES) / sizeof(NOT_TIMES[0]); i++) {
+        CHECK(yk_credits_reset_s(NOT_TIMES[i]) == 0);
+        if (yk_credits_reset_s(NOT_TIMES[i])) printf("  a time: %s\n", NOT_TIMES[i]);
+    }
+    // Beijing's zone: under 24 hours to the reset is tomorrow, further its weekday, a week on next week's.
+    const int BJ = YK_CREDITS_ZONE_BEIJING;
+    int wday = 9;
+    CHECK(yk_credits_back(thu, 1797231600, BJ, &wday) == YK_CREDITS_BACK_ON && wday == 4);  // Monday 15:00: 周四
+    CHECK(yk_credits_back(thu, thu - 24 * 3600 - 1, BJ, &wday) == YK_CREDITS_BACK_ON && wday == 4);  // 24 h 1 s
+    CHECK(yk_credits_back(thu, thu - 24 * 3600, BJ, &wday) == YK_CREDITS_BACK_TOMORROW && wday == 4);  // Wed 0:00
+    CHECK(yk_credits_back(thu, thu - 1, BJ, &wday) == YK_CREDITS_BACK_TOMORROW);
+    CHECK(yk_credits_back(thu, thu - 6 * 86400 - 1, BJ, &wday) == YK_CREDITS_BACK_IN_A_WEEK && wday == 4);  // 刚清零
+    CHECK(yk_credits_back(thu, thu - 2 * 86400, BJ, &wday) == YK_CREDITS_BACK_ON && wday == 4);  // Tuesday 0:00
+    // ... an older platform's daily reset comes out tomorrow at any hour of the day.
+    for (int h = 0; h < 24; h++) CHECK(yk_credits_back(thu, thu - 86400 + h * 3600, BJ, NULL) == YK_CREDITS_BACK_TOMORROW);
+    // Nothing said, passed, over a week on, no clock: only 「点数用完了」.
+    CHECK(yk_credits_back(0, 1797231600, BJ, &wday) == YK_CREDITS_BACK_UNKNOWN && wday == -1);
+    CHECK(yk_credits_back(thu, thu, BJ, &wday) == YK_CREDITS_BACK_UNKNOWN && wday == -1);
+    CHECK(yk_credits_back(thu, thu + 60, BJ, NULL) == YK_CREDITS_BACK_UNKNOWN);
+    CHECK(yk_credits_back(thu, thu - 8 * 86400, BJ, NULL) == YK_CREDITS_BACK_UNKNOWN);
+    CHECK(yk_credits_back(thu, 1000, BJ, NULL) == YK_CREDITS_BACK_UNKNOWN);
+    CHECK(yk_credits_back(thu, YK_CREDITS_CLOCK_SET_S - 1, BJ, NULL) == YK_CREDITS_BACK_UNKNOWN);
+    // The device's own zone (the account's): New York (UTC-5) has Beijing's Thursday midnight on Wednesday at 11:00.
+    CHECK(yk_credits_back(thu, 1797123600, -300, &wday) == YK_CREDITS_BACK_ON && wday == 3);  // Sat 20:00: Wednesday
+    CHECK(yk_credits_back(thu, 1797382800, -300, &wday) == YK_CREDITS_BACK_TOMORROW && wday == 3);  // Tue 20:00
+    CHECK(yk_credits_back(thu, 1797426000, -300, &wday) == YK_CREDITS_BACK_TODAY && wday == 3);  // Wed 8:00
+    CHECK(yk_credits_back(thu, 1797231600, 9999, &wday) == YK_CREDITS_BACK_ON && wday == 4);  // no such zone: Beijing
+    // Tokyo (UTC+9): 1:00 on Thursday; at 0:30 that is later today, at 23:00 on Wednesday tomorrow.
+    CHECK(yk_credits_back(thu, thu - 1800, 540, &wday) == YK_CREDITS_BACK_TODAY && wday == 4);
+    CHECK(yk_credits_back(thu, thu - 2 * 3600, 540, &wday) == YK_CREDITS_BACK_TOMORROW && wday == 4);
+    // The words: the app notice's line, and the line under Yay home's 「点数用完了」.
+    char out[96];
+    yk_words_set(YK_LOCALE_ZH_HANS);
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 4, true, false, out, sizeof(out)), "点数用完了，周四恢复"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 4, false, false, out, sizeof(out)), "周四恢复"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 0, false, false, out, sizeof(out)), "周日恢复"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_TOMORROW, 4, true, false, out, sizeof(out)), "点数用完了，明天恢复"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_TOMORROW, 4, false, false, out, sizeof(out)), "明天恢复"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_IN_A_WEEK, 4, false, false, out, sizeof(out)), "一周后恢复"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_UNKNOWN, -1, true, false, out, sizeof(out)), "点数用完了"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_UNKNOWN, -1, false, false, out, sizeof(out)), ""));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 7, true, false, out, sizeof(out)), "点数用完了"));  // no day
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, -1, false, false, out, sizeof(out)), ""));
+    CHECK(!strcmp(yk_credits_back_words(99, 4, true, false, out, sizeof(out)), "点数用完了"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 4, true, true, out, sizeof(out)), "Out of points, back Thursday"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 3, false, true, out, sizeof(out)), "Back Wednesday"));
+    yk_words_set(YK_LOCALE_JA);
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 4, true, true, out, sizeof(out)), "ポイント切れ、木曜日に戻ります"));
+    yk_words_set(YK_LOCALE_ES_419);
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_ON, 3, true, true, out, sizeof(out)), "Sin puntos hasta el miércoles"));
+    CHECK(!strcmp(yk_credits_back_words(YK_CREDITS_BACK_TOMORROW, 3, false, true, out, sizeof(out)), "Vuelven mañana"));
+    yk_words_set(YK_LOCALE_ZH_HANS);
+    // Cut to the buffer, never past it.
+    char small[8];
+    memset(small, 'x', sizeof(small));
+    yk_credits_back_words(YK_CREDITS_BACK_ON, 4, true, true, small, sizeof(small));
+    CHECK(strlen(small) < sizeof(small));
+    CHECK(yk_credits_back_words(YK_CREDITS_BACK_ON, 4, true, false, NULL, 0) == NULL);
 }
 
 static bool art_has(yk_yay_pose_t pose, int size) {
@@ -468,13 +549,74 @@ static void test_accent(void) {
     yk_accent_use(0);
 }
 
+/** A band's boxes (yk_band.h): around the band only (B-048: never the centre), every pixel of it in one of them, few
+ *  enough pixels, whatever the number of boxes (12, 3, 6 and 9 o'clock inside a box too). `near`: a box reaches within
+ *  `keep` of the centre. */
+static int band_area(int n, int r_in, int r_out, int keep, bool *centre, bool *near, bool *out, bool *covered) {
+    int area = 0;
+    *centre = *near = *out = false, *covered = true;
+    yk_band_box_t b[YK_BAND_BOXES_MAX];
+    for (int k = 0; k < n; k++) {
+        b[k] = yk_band_box(k, n, r_in, r_out, YK_CX, YK_CY);
+        *centre |= b[k].x1 <= YK_CX && YK_CX <= b[k].x2 && b[k].y1 <= YK_CY && YK_CY <= b[k].y2;
+        const int nx = YK_CX < b[k].x1 ? b[k].x1 : YK_CX > b[k].x2 ? b[k].x2 : YK_CX;
+        const int ny = YK_CY < b[k].y1 ? b[k].y1 : YK_CY > b[k].y2 ? b[k].y2 : YK_CY;
+        *near |= (nx - YK_CX) * (nx - YK_CX) + (ny - YK_CY) * (ny - YK_CY) < keep * keep;
+        *out |= b[k].x1 < YK_CX - r_out - 2 || b[k].y1 < YK_CY - r_out - 2 || b[k].x2 > YK_CX + r_out + 2 || b[k].y2 > YK_CY + r_out + 2;
+        area += (b[k].x2 - b[k].x1 + 1) * (b[k].y2 - b[k].y1 + 1);
+    }
+    for (int r = r_in; r <= r_out; r++)
+        for (int d = 0; d < 3600; d++) {
+            const float a = (float)d * 3.14159265f / 1800, x = YK_CX + (float)r * sinf(a), y = YK_CY - (float)r * cosf(a);
+            bool in = false;
+            for (int k = 0; k < n && !in; k++) in = x >= b[k].x1 && x <= b[k].x2 && y >= b[k].y1 && y <= b[k].y2;
+            *covered &= in;
+        }
+    return area;
+}
+
+static void test_band(void) {
+    bool centre, near, out, covered;
+    // Any number from 5 on: around the band, all of it (four quarter boxes meet at the centre: 4 is not enough)
+    for (int n = 5; n <= YK_BAND_BOXES_MAX; n++) {
+        band_area(n, 199, 231, 0, &centre, &near, &out, &covered);
+        CHECK(!centre && !out && covered);
+        band_area(n, 216, 228, 0, &centre, &near, &out, &covered);
+        CHECK(!centre && !out && covered);
+    }
+    // Boxes that meet at 12, 3, 6 and 9 o'clock (n a multiple of 4) from 8 on keep two thirds of the inner radius off
+    // the centre, and 16 the buddy's 151 (Find my Tikpal's: its figure is in the middle)
+    for (int n = 8; n <= YK_BAND_BOXES_MAX; n += 4) {
+        band_area(n, 199, 231, 199 * 2 / 3, &centre, &near, &out, &covered);
+        CHECK(!near);
+    }
+    band_area(16, 199, 231, 151, &centre, &near, &out, &covered);
+    CHECK(!near);
+    // Find my Tikpal's band (yay_find.h 199..231) and a thin rim: 16 boxes, about a third of the screen (466 x 466)
+    const int find16 = band_area(16, 199, 231, 0, &centre, &near, &out, &covered);
+    CHECK(find16 < 100000 && find16 > 43228);  // the band itself is 43,228
+    CHECK(band_area(16, 216, 228, 0, &centre, &near, &out, &covered) < band_area(8, 216, 228, 0, &centre, &near, &out, &covered));
+    // Box 0 begins at 12 o'clock and goes clockwise; boxes 0 and n/2 are each other's mirror
+    const yk_band_box_t top = yk_band_box(0, 16, 199, 231, YK_CX, YK_CY), bottom = yk_band_box(8, 16, 199, 231, YK_CX, YK_CY);
+    CHECK(top.x1 == YK_CX - 1 && top.y1 == YK_CY - 231 - 1 && top.x2 > YK_CX && top.y2 < YK_CY - 150);
+    CHECK(bottom.x2 == YK_CX + 1 && bottom.y2 == YK_CY + 231 + 1 && bottom.x1 < YK_CX);
+    // 3 o'clock inside a box (n = 6: 60..120 degrees): the band's outermost point at 3 o'clock is in it
+    const yk_band_box_t right = yk_band_box(1, 6, 199, 231, YK_CX, YK_CY);
+    CHECK(right.x2 == YK_CX + 231 + 1);
+    // Outside its range: empty
+    const yk_band_box_t none = yk_band_box(16, 16, 199, 231, YK_CX, YK_CY), many = yk_band_box(0, YK_BAND_BOXES_MAX + 1, 199, 231, YK_CX, YK_CY);
+    CHECK(none.x2 < none.x1 && many.x2 < many.x1 && yk_band_box(-1, 16, 199, 231, YK_CX, YK_CY).x2 < 0);
+}
+
 int main(void) {
     test_mark_fit();
     test_accent();
     test_rim_states();
     test_rim_repaints();
+    test_band();
     test_caption();
     test_notices();
+    test_credits_back();
     test_yay();
     test_yay_palette();
     test_buddy();

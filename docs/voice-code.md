@@ -45,7 +45,7 @@ if (yk_vc_on_key(ev)) return true;
 - 收起：60 秒到了（`opts.hide_after_s` 改，小于 0 是一直亮）、点一下码、在码上往任何方向滑一下（滑动归码，不传给你的页面；`opts.keep_on_tap` 两样都不收）、`yk_vc_on_key()`、`yk_vc_hide()`。`opts.on_hidden` 告诉你是哪种。
 - `yk_vc_showing()`、`yk_vc_settled()`：现在亮没亮、停没停。
 - 哪个任务都能调，函数自己拿 `board_lock()`（是递归锁）。
-- **屏幕要你自己保持亮着**：熄屏默认 30 秒，比码收起早。亮码时 `yk_app_keep_screen_on(true)`，收起时（`on_hidden` 里）改回来。组件不碰这个开关。
+- **屏幕要你自己保持亮着**：放着不动，默认 30 秒熄屏（1.17 起由 `yaykit_app` 熄，[app-guide.md](app-guide.md#熄屏)），比码收起早。亮码时 `yk_app_keep_screen_on(true)`，收起时（`on_hidden` 里）改回来。组件不碰这个开关。
 - 内存：码的状态约 1 KB，在 PSRAM，亮的时候才有。
 
 模板里就是这样做的：屏幕下面「在手机上打开」按一下亮动作 0 的码；码亮着屏幕不熄，短按侧键或点码收起（`firmware/_template/main/main.c` 的 `on_code`）。这个码系统下拉里也有（第 5 节），模板放这个按钮是给你看怎么亮码，用不上就删掉。

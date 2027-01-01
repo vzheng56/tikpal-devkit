@@ -115,6 +115,12 @@ esp_err_t esp_websocket_client_send_with_opcode(esp_websocket_client_handle_t c,
     (void)c, (void)o, (void)d, (void)n, (void)t;
     return ESP_OK;
 }
+// Quick PONG (Yay's 思考中 and 回话中 only): an extension never turns it on, so never called here
+esp_err_t esp_websocket_client_set_ping_interval_sec(esp_websocket_client_handle_t c, size_t s) {
+    (void)c, (void)s;
+    CHECK(!"quick PONG set for an extension");
+    return ESP_OK;
+}
 
 // ---- the account, and yaykit_talk's token on it (yaykit_talk.c's ACCOUNT and token(), as they are there)
 

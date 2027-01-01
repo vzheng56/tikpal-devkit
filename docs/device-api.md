@@ -19,7 +19,7 @@ if (yk_cloud_me(&me, &code) == ESP_OK && yk_cloud_has("asr")) {   // 开始时�
 `/me` 回来这些：
 
 - `capabilities`：你这个应用被授予的能力和限额（时长、字数、语言、格式、模板）。**按它调整，不写死。**
-- `credits`：这台 Tikpal Voice 绑定的那个账号还剩多少点数（开发时扣的就是你绑的账号）。用完了接口返回 `CREDITS_EXHAUSTED`，界面要说人话（「今天的点数用完了」）。
+- `credits`：这台 Tikpal Voice 绑定的那个账号还剩多少点数（开发时扣的就是你绑的账号）。用完了接口返回 `CREDITS_EXHAUSTED`，界面要说人话：「点数用完了」，知道 `credits.resetAt` 就带上什么时候恢复（`yaykit_ui` 的 `yk_notice_no_credits()` 给「点数用完了，周四恢复」）。点数现在每周清一次，别写「今天」。
 - `owner`：机主的昵称、语言、时区（不给邮箱这些资料）。界面语言跟着 `locale`。
 - `settings`：用户在手机 App 里给你这个应用调的设置（`app.json` 里有 `settings` 的才有）。
 

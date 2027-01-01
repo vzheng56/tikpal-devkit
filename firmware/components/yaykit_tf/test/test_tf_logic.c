@@ -507,6 +507,87 @@ static void test_mount_fails_once(void) {
     assert(c.fails == 1);
 }
 
+/** One look by itself with no card in: what yaykit_tf.c does of it. */
+static yk_tf_go_t look_none(yk_tf_core_t *c, uint64_t now) {
+    const yk_tf_go_t go = yk_tf_core_look(c, now, false, RAM_PLENTY);
+    if (go == YK_TF_GO_MOUNT) yk_tf_core_missed(c, true, now);
+    return go;
+}
+
+/** Looks for a card that may not be there (yk_tf_card_look, 0.3.10): never a rest of a day for no card, and the card put
+ *  in later is found; a card that is in and fails rests as before. */
+static void test_look(void) {
+    yk_tf_known_t k;
+    yk_tf_core_t c = {0};
+    for (uint64_t now = 0; now < 200 * 60000ULL; now += 60000) {
+        assert(look_none(&c, now) == YK_TF_GO_MOUNT);
+        assert(c.absent && !c.resting && !c.mounting && c.fails <= YK_TF_FAILS_MAX - 1);
+        assert(yk_tf_core_state(&c, now) == YK_TF_OFF);
+    }
+    yk_tf_core_known(&c, 0, 0, 0, &k);
+    assert(k.absent && k.fails == YK_TF_FAILS_MAX - 1 && !k.opened);  // a report's "failing", as with two mounts before
+    // Put in: found by the next look, and nothing of the empty slot counts against it.
+    assert(yk_tf_core_look(&c, 1, false, RAM_PLENTY) == YK_TF_GO_MOUNT);
+    yk_tf_core_answered(&c);
+    assert(!c.absent && !c.fails);
+    yk_tf_core_mounted(&c, true, 1);
+    assert(yk_tf_core_release(&c) && !c.fails);
+    yk_tf_core_known(&c, 0, 0, 0, &k);
+    assert(!k.absent && k.opened);
+
+    // One put in that answers and cannot be mounted: three, and it rests, for a look as well.
+    c = (yk_tf_core_t){0};
+    for (int i = 0; i < 7; i++) assert(look_none(&c, 0) == YK_TF_GO_MOUNT);
+    for (int i = 0; i < YK_TF_FAILS_MAX; i++) {
+        assert(yk_tf_core_look(&c, 0, false, RAM_PLENTY) == YK_TF_GO_MOUNT);
+        yk_tf_core_answered(&c);
+        assert(c.fails == i);
+        yk_tf_core_mounted(&c, false, 0);
+    }
+    assert(c.resting && !c.absent);
+    assert(yk_tf_core_look(&c, YK_TF_REST_MS - 1, false, RAM_PLENTY) == YK_TF_NO_RESTING);
+    assert(yk_tf_core_look(&c, YK_TF_REST_MS, false, RAM_PLENTY) == YK_TF_GO_MOUNT);
+
+    // Plain acquires that nothing answers rest it as before (a page, a store that asks once)...
+    c = (yk_tf_core_t){0};
+    for (int i = 0; i < YK_TF_FAILS_MAX; i++) {
+        assert(yk_tf_core_acquire(&c, 0, false, RAM_PLENTY) == YK_TF_GO_MOUNT);
+        yk_tf_core_missed(&c, false, 0);
+    }
+    assert(c.resting && c.absent && yk_tf_core_state(&c, 1) == YK_TF_RESTING);
+    assert(yk_tf_core_acquire(&c, 1, false, RAM_PLENTY) == YK_TF_NO_RESTING);
+    // ... but a look still goes, leaves that rest as it was when there is none, and ends it when there is one.
+    const uint64_t until = c.rest_until_ms;
+    assert(look_none(&c, 1) == YK_TF_GO_MOUNT);
+    assert(c.resting && c.rest_until_ms == until && c.fails == YK_TF_FAILS_MAX);
+    assert(yk_tf_core_acquire(&c, 2, false, RAM_PLENTY) == YK_TF_NO_RESTING);
+    assert(yk_tf_core_look(&c, 3, false, RAM_PLENTY) == YK_TF_GO_MOUNT);
+    card_t reads = {.timeout_ms = YK_TF_DATA_TIMEOUT_MS};
+    yk_tf_core_answered(&c);
+    assert(!c.resting && !run_io(&c, &reads));  // its file system is read while it mounts
+    yk_tf_core_mounted(&c, true, 3);
+    assert(yk_tf_core_state(&c, 3) == YK_TF_READY);
+    assert(yk_tf_core_release(&c));
+
+    // Everything else that turns an acquire away turns a look away.
+    c = (yk_tf_core_t){0};
+    assert(yk_tf_core_look(&c, 0, true, RAM_PLENTY) == YK_TF_NO_BLUETOOTH);
+    assert(yk_tf_core_look(&c, 0, false, YK_TF_RAM_MOUNT - 1) == YK_TF_NO_RAM);
+    yk_tf_core_pause(&c);
+    assert(yk_tf_core_look(&c, 0, false, RAM_PLENTY) == YK_TF_NO_PAUSED);
+    yk_tf_core_resume(&c);
+    yk_tf_core_end(&c);
+    assert(yk_tf_core_look(&c, 0, false, RAM_PLENTY) == YK_TF_NO_ENDING);
+
+    // A card that answered all along: its failures stay when it answers again.
+    c = (yk_tf_core_t){0};
+    assert(yk_tf_core_acquire(&c, 0, false, RAM_PLENTY) == YK_TF_GO_MOUNT);
+    yk_tf_core_mounted(&c, false, 0);
+    assert(yk_tf_core_look(&c, 0, false, RAM_PLENTY) == YK_TF_GO_MOUNT);
+    yk_tf_core_answered(&c);
+    assert(c.fails == 1);
+}
+
 static void test_restart_budget(void) {
     yk_tf_core_t c = {0};
     hold(&c);
@@ -753,6 +834,7 @@ int main(void) {
     test_second_stall();
     test_card_lost();
     test_mount_fails_once();
+    test_look();
     test_restart_budget();
     test_refused();
     test_write_failure();

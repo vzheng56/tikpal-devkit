@@ -48,6 +48,7 @@ _Static_assert(YK_RULES_F_READ == BLE_GATT_CHR_F_READ && YK_RULES_F_WRITE == BLE
                    YK_RULES_F_WRITE_NO_RSP == BLE_GATT_CHR_F_WRITE_NO_RSP && YK_RULES_F_NOTIFY == BLE_GATT_CHR_F_NOTIFY &&
                    YK_RULES_F_READ_ENC == BLE_GATT_CHR_F_READ_ENC && YK_RULES_F_WRITE_ENC == BLE_GATT_CHR_F_WRITE_ENC,
                "yk_link_rules.h's flags are NimBLE's");
+_Static_assert(YK_RULES_NO_CONN == BLE_HS_CONN_HANDLE_NONE, "yk_link_rules.h's no connection is NimBLE's");
 
 void ble_store_config_init(void);
 
@@ -60,14 +61,14 @@ static const char *TAG = "yk_keep";
 
 // ---------------------------------------------------------------- state (changed on the host task unless noted)
 
-static yk_link_keep_config_t s_cfg;
+static YK_LINK_STATE yk_link_keep_config_t s_cfg;
 static volatile bool s_active;
 static volatile uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool s_enc, s_trusted, s_sub[YK_KEEP_CHR_MAX], s_sub_report;
 static uint8_t s_addr[6];      // our static random address
 static bool s_addr_ok;
-static yk_bond_t s_bond;
-static char s_peer_name[48];
+static YK_LINK_STATE yk_bond_t s_bond;
+static YK_LINK_STATE char s_peer_name[48];
 static uint8_t s_report;       // HID report 1: bit 0 volume up
 static uint8_t s_battery = 100;
 static esp_timer_handle_t s_release_timer, s_ask_timer;
@@ -75,6 +76,7 @@ static ble_store_write_fn *s_write;    // NimBLE's own (RAM)
 static ble_store_delete_fn *s_delete;
 static bool s_bypass;                  // the store's own changes (restoring, forgetting): no mirror update
 static volatile uint16_t s_mtu;        // the connection's ATT MTU (BLE_ATT_MTU_DFLT until the phone agrees one)
+
 
 // The unpaired mode (set at start, before the host runs).
 static bool s_unpaired;
@@ -97,8 +99,12 @@ typedef struct {
     int type;
     union ble_store_value v;
 } held_t;
-static held_t s_held[HELD_MAX];
+static YK_LINK_STATE held_t s_held[HELD_MAX];
 static int s_held_n;
+// A pairing writes its keys twice (ours, the phone's): the first is the new pairing (yk_bond_write_keys), the second
+// follows it. Set at the first, until the connection ends.
+static bool s_keys_taken;
+static yk_bond_addr_t s_keys_peer;
 
 /** The remembered phone, as kept in NVS. */
 typedef struct {
@@ -108,7 +114,7 @@ typedef struct {
     struct ble_store_value_sec our, peer;
     struct ble_store_value_cccd cccd[CCCD_MAX];
 } mirror_t;
-static mirror_t s_mirror;
+static YK_LINK_STATE mirror_t s_mirror;
 
 // GATT
 static ble_uuid128_t s_svc_uuid, s_chr_uuid[YK_KEEP_CHR_MAX];
@@ -136,11 +142,13 @@ bool yk_link_keep_subscribed(int chr) {
     return chr >= 0 && chr < YK_KEEP_CHR_MAX && s_sub[chr];
 }
 uint16_t yk_link_keep_mtu(void) { return yk_link_keep_connected() ? s_mtu : 0; }
+static bool may_talk(void) { return yk_link_keep_trusted(); }
 
 void yk_link_keep_disconnect(void) {
     const uint16_t conn = s_conn;
     if (s_active && conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
 }
+
 
 void yk_link_keep_peer_name(char *out, size_t size) {
     if (size) snprintf(out, size, "%s", s_peer_name);
@@ -286,6 +294,7 @@ static const ble_addr_t *peer_of(int type, const union ble_store_value *v) {
 
 static void ask_timeout(void *arg);
 
+
 static int store_write(int type, const union ble_store_value *val) {
     const ble_addr_t *peer = peer_of(type, val);
     if (s_bypass || !peer) return s_write(type, val);
@@ -293,7 +302,17 @@ static int store_write(int type, const union ble_store_value *val) {
     bool first = false;
     char a[18];
     addr_text(peer, a);
-    switch (yk_bond_write(&s_bond, &p, &first)) {
+    // Keys come only from a pairing (a phone back with its keys writes none): this connection's first ones are a new
+    // pairing, whatever address they name, the remembered phone's too (NimBLE takes any identity
+    // address a pairing phone gives). Its other key write follows them; subscriptions as ever.
+    const bool keys = type == BLE_STORE_OBJ_TYPE_OUR_SEC || type == BLE_STORE_OBJ_TYPE_PEER_SEC;
+    const bool new_keys = keys && !(s_keys_taken && yk_bond_same(&p, &s_keys_peer));
+    const yk_bond_action_t act = new_keys ? yk_bond_write_keys(&s_bond, &p, &first) : yk_bond_write(&s_bond, &p, &first);
+    if (new_keys) {
+        s_keys_taken = true;
+        s_keys_peer = p;
+    }
+    switch (act) {
     case YK_BOND_KEEP: {
         const int rc = s_write(type, val);
         if (rc == 0) mirror_write(type, val);
@@ -305,8 +324,10 @@ static int store_write(int type, const union ble_store_value *val) {
     }
     case YK_BOND_ASK:
         printf("YK_KEEP bond ask new=%s\n", a);
-        esp_timer_start_once(s_ask_timer, (uint64_t)(s_cfg.ask_seconds > 0 ? s_cfg.ask_seconds : 30) * 1000000ULL);
-        emit(YK_KEEP_EV_ASK);
+        {
+            esp_timer_start_once(s_ask_timer, (uint64_t)(s_cfg.ask_seconds > 0 ? s_cfg.ask_seconds : 30) * 1000000ULL);
+            emit(YK_KEEP_EV_ASK);
+        }
         __attribute__((fallthrough));  // held like the rest of its writes
     case YK_BOND_HOLD:
         if (s_held_n < HELD_MAX) s_held[s_held_n++] = (held_t){.type = type, .v = *val};
@@ -343,19 +364,20 @@ static int store_delete(int type, const union ble_store_key *key) {
 static struct ble_npl_event s_answer_ev;
 static volatile bool s_answer_yes;
 
-static void answer_on_host(struct ble_npl_event *ev) {
-    (void)ev;
+
+/** The answer for the phone asked about (yk_link_keep_answer()), on the host task. */
+static void answer(bool yes) {
     if (!s_bond.asking) return;
     esp_timer_stop(s_ask_timer);
-    const bool yes = s_answer_yes;
     const bool repairing = s_bond.repairing;
+    const bool had = s_bond.have;  // else there is no phone to take out
     const yk_bond_addr_t old = s_bond.phone, asked = s_bond.asked;
     yk_bond_answer(&s_bond, yes);
     if (yes) {
         // The old phone out of the store (and the mirror), then the new one's held writes in.
         const ble_addr_t o = nimble_addr(&old);
         s_bypass = true;
-        ble_store_util_delete_peer(&o);
+        if (had) ble_store_util_delete_peer(&o);
         s_bypass = false;
         mirror_clear();
         for (int i = 0; i < s_held_n; i++) {
@@ -366,9 +388,9 @@ static void answer_on_host(struct ble_npl_event *ev) {
         char a[18], b[18];
         addr_text(&o, a);
         addr_text(&n, b);
-        printf("YK_KEEP bond replace old=%s new=%s\n", a, b);
+        printf("YK_KEEP bond replace old=%s new=%s\n", had ? a : "-", b);
         s_trusted = s_enc && yk_link_keep_connected();
-        emit(YK_KEEP_EV_REPLACED);
+        emit(had ? YK_KEEP_EV_REPLACED : YK_KEEP_EV_PAIRED);
         if (s_trusted) emit(YK_KEEP_EV_TRUSTED);
     } else {
         if (repairing) mirror_restore();  // its old keys were taken out for the re-pairing
@@ -379,6 +401,11 @@ static void answer_on_host(struct ble_npl_event *ev) {
     }
     memset(s_held, 0, sizeof(s_held));
     s_held_n = 0;
+}
+
+static void answer_on_host(struct ble_npl_event *ev) {
+    (void)ev;
+    answer(s_answer_yes);
 }
 
 void yk_link_keep_answer(bool yes) {
@@ -393,7 +420,10 @@ static void ask_timeout(void *arg) {
     yk_link_keep_answer(false);
 }
 
+
 static struct ble_npl_event s_forget_ev;
+static bool address_renew(void);
+static void advertise(void);
 
 static void forget_on_host(struct ble_npl_event *ev) {
     (void)ev;
@@ -403,13 +433,41 @@ static void forget_on_host(struct ble_npl_event *ev) {
     mirror_clear();
     mirror_save();
     yk_bond_forget(&s_bond);
-    printf("YK_KEEP bond forget\n");
+    esp_timer_stop(s_ask_timer);
+    memset(s_held, 0, sizeof(s_held));  // a phone asked about: nothing of it kept, ever
+    s_held_n = 0;
+    // And a new address (a new owner, a new address): a phone that kept its keys takes this device for a new
+    // one, not for one that turned its keys down: an iPhone got CBError 14 at every try (12-07), and only
+    // 「设置 › 蓝牙 › 忽略此设备」 got it going again. The controller takes a new random address only while not
+    // advertising; a connection going on keeps the old one until it ends.
+    const bool renewed = s_addr_ok && address_renew();
+    int rc = 0;
+    if (renewed) {
+        ble_gap_adv_stop();
+        rc = ble_hs_id_set_rnd(s_addr);  // refused: the new one from the next start (it is kept)
+    }
+    printf("YK_KEEP bond forget addr=%s rc=%d\n", renewed ? "new" : "same", rc);
     const uint16_t conn = s_conn;
-    if (conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
+    if (conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);  // then advertises
+    else if (renewed) advertise();
 }
 
 void yk_link_keep_forget(void) {
-    if (s_active && !s_unpaired) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_forget_ev);
+    if (s_unpaired) return;
+    if (s_active) {
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_forget_ev);
+        return;
+    }
+    // Not running: straight into the app's namespace, nothing else minds it now.
+    if (!s_cfg.nvs_ns) {
+        printf("YK_KEEP bond forget skipped why=never_started\n");
+        return;
+    }
+    mirror_clear();
+    mirror_save();
+    yk_bond_forget(&s_bond);
+    const bool renewed = address_renew();
+    printf("YK_KEEP bond forget off=1 addr=%s\n", renewed ? "new" : "same");
 }
 
 // ---------------------------------------------------------------- notifications and the key
@@ -524,11 +582,15 @@ uint32_t yk_link_keep_mark(void) {
     return s_mark;
 }
 
+static bool conn_seen(uint16_t conn, const char *by);
+
 static int app_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
-    (void)conn, (void)attr;
+    (void)attr;
     const int chr = (int)(intptr_t)arg;
     if (s_unpaired) return unpaired_access(chr, ctxt);
-    if (!yk_link_keep_trusted()) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;  // a phone being asked about
+    // A phone back with its keys writes before NimBLE's `connected` (yk_rules_conn()): its connection, from here. A phone
+    // being asked about reads and writes nothing (may_talk()).
+    if (!conn_seen(conn, "access") || !may_talk()) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         char buf[256];
         const int n = s_cfg.on_read ? s_cfg.on_read(chr, buf, sizeof(buf), s_cfg.ctx) : -1;
@@ -596,6 +658,12 @@ static const struct ble_gatt_chr_def INFO_CHRS[] = {
     {0},
 };
 
+// The services' UUIDs NimBLE keeps pointers to for as long as it runs: static, never BLE_UUID16_DECLARE() in a function
+// (a compound literal there lives on the stack; 12-04 a phone's discovery read garbage after build_gatt() returned:
+// `ble_uuid_flat rc=3`, the answer never sent, Android's discovery and its requestMtu waited until it gave up).
+static const ble_uuid16_t UUID_HID = BLE_UUID16_INIT(0x1812), UUID_BATTERY = BLE_UUID16_INIT(0x180F),
+                          UUID_INFO = BLE_UUID16_INIT(0x180A);
+
 static void build_gatt(void) {
     memset(s_chr_defs, 0, sizeof(s_chr_defs));
     memset(s_svcs, 0, sizeof(s_svcs));
@@ -613,11 +681,11 @@ static void build_gatt(void) {
                                             .characteristics = s_chr_defs};
     if (s_unpaired) return;  // only the link's own service
     if (s_cfg.hid)
-        s_svcs[k++] = (struct ble_gatt_svc_def){.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x1812),
+        s_svcs[k++] = (struct ble_gatt_svc_def){.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &UUID_HID.u,
                                                 .characteristics = HID_CHRS};
-    s_svcs[k++] = (struct ble_gatt_svc_def){.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180F),
+    s_svcs[k++] = (struct ble_gatt_svc_def){.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &UUID_BATTERY.u,
                                             .characteristics = BATTERY_CHRS};
-    s_svcs[k++] = (struct ble_gatt_svc_def){.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = BLE_UUID16_DECLARE(0x180A),
+    s_svcs[k++] = (struct ble_gatt_svc_def){.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &UUID_INFO.u,
                                             .characteristics = INFO_CHRS};
 }
 
@@ -712,6 +780,55 @@ static void set_untrusted(void) {
     memset((void *)s_sub, 0, sizeof(s_sub));
 }
 
+/** The long mode's connection begins at its first event, whichever (yk_rules_conn()): nothing trusted or subscribed
+ *  yet, `connected` told before what that event tells. */
+static void conn_begin(uint16_t conn, const char *by) {
+    s_conn = conn;
+    s_mtu = ble_att_mtu(conn);
+    set_untrusted();
+    s_peer_name[0] = 0;
+    printf("YK_KEEP connected by=%s\n", by);
+    emit(YK_KEEP_EV_CONNECTED);
+}
+
+/** An event of connection `conn` in the long mode: true for the connection going on, begun now when this is its first
+ *  event; false for another one (NimBLE keeps one) or one already gone. */
+static bool conn_seen(uint16_t conn, const char *by) {
+    switch (yk_rules_conn(s_conn, conn)) {
+    case YK_RULES_CONN_SAME: return true;
+    case YK_RULES_CONN_BEGIN:
+        if (ble_gap_conn_find(conn, NULL) != 0) return false;
+        conn_begin(conn, by);
+        return true;
+    default: return false;
+    }
+}
+
+/** The long mode's connection ended: `reason` is the disconnection's, or NimBLE's status for one that broke before its
+ *  `connected` (it says so with a failed BLE_GAP_EVENT_CONNECT, not a disconnection). */
+static void conn_end(int reason) {
+    if (s_bond.asking) {  // the new phone went away before an answer: nothing kept
+        printf("YK_KEEP bond refuse why=gone\n");
+        esp_timer_stop(s_ask_timer);
+        const bool repairing = s_bond.repairing;
+        yk_bond_answer(&s_bond, false);
+        if (repairing) mirror_restore();
+        memset(s_held, 0, sizeof(s_held));
+        s_held_n = 0;
+        emit(YK_KEEP_EV_REFUSED);
+    } else if (s_bond.repairing) {  // re-pairing that never got to its keys: the old ones back
+        s_bond.repairing = false;
+        mirror_restore();
+    }
+    s_conn = BLE_HS_CONN_HANDLE_NONE;
+    set_untrusted();
+    s_keys_taken = false;
+    printf("YK_KEEP disconnected reason=0x%x\n", reason);
+    emit(YK_KEEP_EV_DISCONNECTED);
+    s_adv_fast = true;  // it is likely to come back
+    advertise();
+}
+
 static int gap_event(struct ble_gap_event *ev, void *arg) {
     (void)arg;
     struct ble_gap_conn_desc d;
@@ -719,16 +836,21 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
     switch (ev->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (ev->connect.status != 0) {
+            if (!s_unpaired && s_conn == ev->connect.conn_handle) {  // begun by an earlier event, broken before this
+                conn_end(ev->connect.status);
+                return 0;
+            }
+            s_keys_taken = false;  // whatever it paired is nothing now
             advertise();
             return 0;
         }
-        s_conn = ev->connect.conn_handle;
-        s_mtu = ble_att_mtu(s_conn);
-        set_untrusted();
-        s_peer_name[0] = 0;
-        printf("YK_KEEP connected\n");
-        emit(YK_KEEP_EV_CONNECTED);
         if (s_unpaired) {
+            s_conn = ev->connect.conn_handle;
+            s_mtu = ble_att_mtu(s_conn);
+            set_untrusted();
+            s_peer_name[0] = 0;
+            printf("YK_KEEP connected\n");
+            emit(YK_KEEP_EV_CONNECTED);
             uint8_t nonce[YK_SEAL_NONCE];
             esp_fill_random(nonce, sizeof(nonce));
             xSemaphoreTake(s_link_lock, portMAX_DELAY);
@@ -742,6 +864,15 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
             ble_gattc_exchange_mtu(s_conn, NULL, NULL);  // phones mostly ask first; Android only when told to
 #endif
             return 0;
+        }
+        if (yk_rules_conn(s_conn, ev->connect.conn_handle) == YK_RULES_CONN_SAME) {
+            // Begun by an earlier event (a phone back with its keys): what came since stays.
+            s_mtu = ble_att_mtu(s_conn);
+            unsigned subs = 0;
+            for (int i = 0; i < s_cfg.n_chrs; i++) subs |= s_sub[i] ? 1u << i : 0u;
+            printf("YK_KEEP connected early=1 enc=%d trusted=%d subs=0x%x\n", s_enc, s_trusted, subs);
+        } else {
+            conn_begin(ev->connect.conn_handle, "connect");
         }
         {
             // 30-50 ms: key presses stay quick and Wi-Fi keeps most of the air while the viewfinder streams.
@@ -769,30 +900,15 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
             advertise();
             return 0;
         }
-        if (s_bond.asking) {  // the new phone went away before an answer: nothing kept
-            printf("YK_KEEP bond refuse why=gone\n");
-            esp_timer_stop(s_ask_timer);
-            const bool repairing = s_bond.repairing;
-            yk_bond_answer(&s_bond, false);
-            if (repairing) mirror_restore();
-            memset(s_held, 0, sizeof(s_held));
-            s_held_n = 0;
-            emit(YK_KEEP_EV_REFUSED);
-        } else if (s_bond.repairing) {  // re-pairing that never got to its keys: the old ones back
-            s_bond.repairing = false;
-            mirror_restore();
-        }
-        s_conn = BLE_HS_CONN_HANDLE_NONE;
-        set_untrusted();
-        printf("YK_KEEP disconnected reason=0x%x\n", ev->disconnect.reason);
-        emit(YK_KEEP_EV_DISCONNECTED);
-        advertise();
+        conn_end(ev->disconnect.reason);
         return 0;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (s_unpaired) {  // a phone that paired anyway (nothing kept), or tried keys from elsewhere: no matter
             printf("YK_KEEP unpaired enc status=%d\n", ev->enc_change.status);
             return 0;
         }
+        // A phone back with its keys encrypts before NimBLE's `connected` (yk_rules_conn()): its connection, from here.
+        if (!conn_seen(ev->enc_change.conn_handle, "enc")) return 0;
         s_enc = ev->enc_change.status == 0;
         if (!s_enc) {
             if (s_bond.have) {
@@ -808,13 +924,20 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         }
         if (ble_gap_conn_find(ev->enc_change.conn_handle, &d) == 0) {
             const yk_bond_addr_t id = bond_addr(&d.peer_id_addr);
-            s_trusted = !s_bond.asking && s_bond.have && yk_bond_same(&id, &s_bond.phone);
+            s_trusted = yk_bond_trusted(&s_bond, &id);
             addr_text(&d.peer_id_addr, a);
-            printf("YK_KEEP encrypted bonded=%d trusted=%d id=%s\n", d.sec_state.bonded, s_trusted, a);
+            printf("YK_KEEP encrypted bonded=%d trusted=%d id=%s auth=%d key=%d have=%d asking=%d\n", d.sec_state.bonded,
+                   s_trusted, a, d.sec_state.authenticated, d.sec_state.key_size, s_bond.have, s_bond.asking);
         }
         if (s_trusted) emit(YK_KEEP_EV_TRUSTED);
         return 0;
     case BLE_GAP_EVENT_SUBSCRIBE: {
+        // The long mode: subscriptions restored with a phone's keys come before NimBLE's `connected` (yk_rules_conn());
+        // those a connection's end turns off (TERM, just before its disconnection) begin nothing.
+        if (!s_unpaired && !(ev->subscribe.reason == BLE_GAP_SUBSCRIBE_REASON_TERM
+                                 ? yk_rules_conn(s_conn, ev->subscribe.conn_handle) == YK_RULES_CONN_SAME
+                                 : conn_seen(ev->subscribe.conn_handle, "subscribe")))
+            return 0;
         const uint16_t h = ev->subscribe.attr_handle;
         const bool on = ev->subscribe.cur_notify;
         if (h == s_report_handle) s_sub_report = on;
@@ -839,10 +962,11 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         }
         return BLE_GAP_REPEAT_PAIRING_IGNORE;
     case BLE_GAP_EVENT_ADV_COMPLETE:
-        if (s_unpaired && ev->adv_complete.reason == BLE_HS_ETIMEOUT) s_adv_fast = false;  // the 30 fast seconds
+        if (ev->adv_complete.reason == BLE_HS_ETIMEOUT) s_adv_fast = false;  // the 30 fast seconds; on, slower
         advertise();
         return 0;
     case BLE_GAP_EVENT_MTU:
+        if (!s_unpaired && !conn_seen(ev->mtu.conn_handle, "mtu")) return 0;
         s_mtu = ev->mtu.value;
         printf("YK_KEEP mtu=%u\n", ev->mtu.value);
         emit(YK_KEEP_EV_MTU);
@@ -871,8 +995,19 @@ static void host_task(void *arg) {
     nimble_port_freertos_deinit();
 }
 
-/** The long mode's static random address: made once (the two top bits set, not all ones), kept in the app's
- *  namespace. The unpaired mode's is the binding's (yk_link_keys_addr()). */
+/** A new static random address (yk_rules_static_addr_make()), into s_addr once it is kept in the app's namespace. */
+static bool address_new(nvs_handle_t h) {
+    uint8_t a[6];
+    do {
+        esp_fill_random(a, sizeof(a));
+    } while (!yk_rules_static_addr_make(a));
+    if (nvs_set_blob(h, "bt_addr", a, sizeof(a)) != ESP_OK || nvs_commit(h) != ESP_OK) return false;
+    memcpy(s_addr, a, sizeof(a));
+    return true;
+}
+
+/** The long mode's static random address: made once, kept in the app's namespace; made anew when the remembered phone
+ *  is forgotten (address_renew()). The unpaired mode's is the binding's (yk_link_keys_addr()). */
 static void address_load(void) {
     nvs_handle_t h;
     size_t n = sizeof(s_addr);
@@ -880,13 +1015,18 @@ static void address_load(void) {
     if (nvs_get_blob(h, "bt_addr", s_addr, &n) == ESP_OK && n == sizeof(s_addr) && (s_addr[5] & 0xC0) == 0xC0) {
         s_addr_ok = true;
     } else {
-        do {
-            esp_fill_random(s_addr, sizeof(s_addr));
-            s_addr[5] |= 0xC0;
-        } while (s_addr[0] == 0xFF && s_addr[1] == 0xFF && s_addr[2] == 0xFF && s_addr[3] == 0xFF && s_addr[4] == 0xFF);
-        s_addr_ok = nvs_set_blob(h, "bt_addr", s_addr, sizeof(s_addr)) == ESP_OK && nvs_commit(h) == ESP_OK;
+        s_addr_ok = address_new(h);
     }
     nvs_close(h);
+}
+
+
+static bool address_renew(void) {
+    nvs_handle_t h;
+    if (nvs_open(s_cfg.nvs_ns, NVS_READWRITE, &h) != ESP_OK) return false;
+    const bool kept = address_new(h);
+    nvs_close(h);
+    return kept;
 }
 
 esp_err_t yk_link_keep_start(const yk_link_keep_config_t *cfg) {
@@ -896,8 +1036,10 @@ esp_err_t yk_link_keep_start(const yk_link_keep_config_t *cfg) {
         return ESP_ERR_INVALID_ARG;
     if (yk_link_ble_active()) return ESP_ERR_INVALID_STATE;
     s_cfg = *cfg;
+    s_adv_fast = true;
     yk_link_keep_running = true;
     yk_bond_init(&s_bond);
+    s_keys_taken = false;
     address_load();
     mirror_load();
     if (s_mirror.have_peer) {
@@ -943,6 +1085,7 @@ fail:
     yk_link_keep_running = false;
     return ESP_FAIL;
 }
+
 
 esp_err_t yk_link_keep_start_unpaired(const yk_link_keep_unpaired_t *cfg) {
     if (s_active) return s_unpaired ? ESP_OK : ESP_ERR_INVALID_STATE;

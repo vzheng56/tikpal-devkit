@@ -7,8 +7,10 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_sh8601.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "board_priv.h"
@@ -287,6 +289,24 @@ esp_err_t board_display_sleep(void)
     return err;
 }
 
+/* One enable low and held through the deep sleep, whatever this start did with it: Yay's dark wake (R-022) sets up
+ * neither GPIO21 nor GPIO43, and after a reset GPIO43 is U0TXD, idling high, the amplifier on through the whole sleep
+ * (the suspect for the 6–10 mA dozing devices drew on 12-08's night). An old hold let go first, or the level would
+ * not take; then its own function, an output, 0. */
+static esp_err_t sleep_low(gpio_num_t pin)
+{
+    gpio_hold_dis(pin);
+    gpio_set_level(pin, 0);
+    const gpio_config_t out = {
+        .pin_bit_mask = 1ULL << pin,
+        .mode         = GPIO_MODE_OUTPUT,
+    };
+    const esp_err_t err = gpio_config(&out);
+    gpio_set_level(pin, 0);
+    const esp_err_t held = gpio_hold_en(pin);
+    return err == ESP_OK ? held : err;
+}
+
 esp_err_t board_sleep_prepare(bool panel)
 {
     esp_err_t err = ESP_OK;
@@ -296,9 +316,11 @@ esp_err_t board_sleep_prepare(bool panel)
         if (err == ESP_OK) err = in;
         vTaskDelay(pdMS_TO_TICKS(10)); /* the SH8601 wants 5 ms after sleep-in before its supply may go */
     }
-    gpio_set_level(BOARD_PIN_POWER_EN, 0); /* an output since board_init(); else its pull-down holds it off anyway */
-    const esp_err_t held = gpio_hold_en(BOARD_PIN_POWER_EN);
-    return err == ESP_OK ? held : err;
+    const esp_err_t power = sleep_low(BOARD_PIN_POWER_EN);
+    const esp_err_t pa = sleep_low(BOARD_PIN_PA_EN);
+    gpio_deep_sleep_hold_en(); /* a digital pad (GPIO43) keeps its hold in deep sleep only with this */
+    if (err == ESP_OK) err = power;
+    return err == ESP_OK ? pa : err;
 }
 
 void board_sleep_release(void)
@@ -320,7 +342,12 @@ esp_err_t board_display_wake(int percent)
     if (err == ESP_OK) err = bright;
     if (s_disp) {
         lv_display_enable_invalidation(s_disp, true);
-        lv_obj_invalidate(lv_display_get_screen_active(s_disp)); /* nothing was drawn while it slept */
+        /* Nothing was drawn while it slept: the whole display. Not by the active screen alone, which a layer over it may
+         * have hidden (LVGL invalidates nothing of a hidden object): B-048, Yay's Find my Tikpal hides it, and woken by
+         * a ring the panel kept the page from before the dark, only the ripples' boxes drawn over it. The system layer
+         * is the display's size and never hidden. */
+        lv_obj_invalidate(lv_display_get_screen_active(s_disp));
+        lv_obj_invalidate(lv_display_get_layer_sys(s_disp));
     }
     s_touch_asleep = false;
     ESP_LOGD(TAG, "screen on");
@@ -420,4 +447,37 @@ void board_unlock(void)
 lv_indev_t *board_touch_indev(void)
 {
     return s_indev;
+}
+
+/* ----------------------------------------------------------------- B-043: the panel's part of a flush (board.h) */
+
+EXT_RAM_BSS_ATTR static int64_t  s_bitmap_us;  /* PSRAM: internal RAM as it was */
+EXT_RAM_BSS_ATTR static uint32_t s_bitmap_n;
+
+static esp_err_t timed_draw_bitmap(lv_display_t *disp, esp_lcd_panel_handle_t panel, int x_start, int y_start,
+                                   int x_end, int y_end, const void *color_map, void *user_ctx)
+{
+    (void)disp, (void)user_ctx;
+    const int64_t t = esp_timer_get_time();
+    const esp_err_t ret = esp_lcd_panel_draw_bitmap(panel, x_start, y_start, x_end, y_end, color_map);
+    s_bitmap_us += esp_timer_get_time() - t;
+    s_bitmap_n++;
+    return ret;
+}
+
+esp_err_t board_lcd_timing(bool on)
+{
+    static const esp_lv_adapter_draw_bitmap_callbacks_t TIMED = { .custom_draw_bitmap = timed_draw_bitmap };
+    if (!s_disp) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_bitmap_us = 0;
+    s_bitmap_n = 0;
+    return esp_lv_adapter_set_draw_bitmap_callbacks(s_disp, on ? &TIMED : NULL, NULL);
+}
+
+void board_lcd_timing_get(int64_t *bitmap_us, uint32_t *bands)
+{
+    if (bitmap_us) *bitmap_us = s_bitmap_us;
+    if (bands) *bands = s_bitmap_n;
 }

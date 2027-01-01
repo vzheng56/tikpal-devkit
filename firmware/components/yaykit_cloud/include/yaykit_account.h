@@ -19,6 +19,9 @@
 
 #include "cJSON.h"
 #include "esp_err.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"  // host tests say theirs with -D
+#endif
 
 typedef enum {
     YK_ACCOUNT_UNBOUND,
@@ -85,6 +88,7 @@ bool yk_account_binding_stored(void);
 /** POST /device/v1/release, when marked; ESP_OK and the mark gone once it is answered (released, never added, or not the key
  *  it was added with). Otherwise the mark stays, `code` NETWORK or NO_WIFI. Blocking, and TLS: as yk_account_token. */
 esp_err_t yk_account_release(const char **code);
+
 
 /** Handles account.activate, account.status and account.forget. ESP_ERR_NOT_FOUND for other names. account.activate's
  *  codes: BAD_CLAIM, BUSY, NO_MEMORY; with CONFIG_YK_REGIONS also OTHER_REGION (bound, and the claim is the other

@@ -35,6 +35,9 @@
 #include "yk_link_priv.h"
 #include "yk_link_text.h"
 #include "yk_srp_salt.h"
+#if defined(CONFIG_BT_ENABLED) && defined(CONFIG_BT_NIMBLE_ENABLED)
+#include "host/ble_hs.h"
+#endif
 
 static const char *TAG = "yk_link";
 
@@ -68,6 +71,8 @@ static char device_id[16];
 static SemaphoreHandle_t lock;
 static protocomm_t *pc;
 static bool active, connected;
+#define NO_CONN 0xFFFF  // BLE_HS_CONN_HANDLE_NONE
+static volatile uint16_t conn_handle = NO_CONN;  // protocomm's connection, while `connected`: one a session refused goes
 static char ble_name[12], code[9], qr[192];
 static char *salt, *verifier;
 static protocomm_security2_params_t sec2;
@@ -110,14 +115,31 @@ static void on_transport(void *arg, esp_event_base_t base, int32_t id, void *dat
 #ifdef CONFIG_BT_ENABLED
     if (base == PROTOCOMM_TRANSPORT_BLE_EVENT) {
         connected = id == PROTOCOMM_TRANSPORT_BLE_CONNECTED;
+        conn_handle = connected && data ? ((const protocomm_ble_event_t *)data)->conn_handle : NO_CONN;
         touch();
         emit(connected ? YK_LINK_BLE_CONNECTED : YK_LINK_BLE_DISCONNECTED);
         return;
     }
 #endif
     if (base == PROTOCOMM_SECURITY_SESSION_EVENT) {
-        if (id == PROTOCOMM_SECURITY_SESSION_SETUP_OK) ESP_LOGI(TAG, "secure session ready");
-        else ESP_LOGW(TAG, "secure session rejected (%ld)", (long)id);
+        if (id == PROTOCOMM_SECURITY_SESSION_SETUP_OK) {
+            ESP_LOGI(TAG, "secure session ready");
+            return;
+        }
+        ESP_LOGW(TAG, "secure session rejected (%ld)", (long)id);
+#if defined(CONFIG_BT_ENABLED) && defined(CONFIG_BT_NIMBLE_ENABLED)
+        // A wrong code (CREDENTIALS_MISMATCH), or nothing to set one up with: protocomm answers the write with an error
+        // and keeps the connection ("killing connection" kills nothing). A phone that holds on (an iPhone does) kept the
+        // link connected with no session: no advertising, 手机已连上 on the screen past its 60 s, neither the key nor
+        // `yk ble off` taking it away, a restart the only way out (Yay 0.3.8 and 0.3.9, 四号机 12-19 22:17). Let go
+        // here: the phone sees it gone, and protocomm advertises again on the disconnect (the same code). One try a
+        // connection.
+        const uint16_t c = conn_handle;
+        if (connected && c != NO_CONN) {
+            const int rc = ble_gap_terminate(c, BLE_ERR_REM_USER_CONN_TERM);
+            ESP_LOGW(TAG, "rejected connection let go (rc=%d)", rc);
+        }
+#endif
     }
 }
 
@@ -406,6 +428,7 @@ esp_err_t yk_link_ble_start(void) {
              ble_name, code);
     active = true;
     connected = false;
+    conn_handle = NO_CONN;
     touch();
     xSemaphoreGive(lock);
     ESP_LOGI(TAG, "advertising %s", ble_name);
@@ -452,6 +475,7 @@ static esp_err_t ble_stop_here(void) {
     pc = NULL;
     drop_pending();
     active = connected = false;
+    conn_handle = NO_CONN;
     release_session_material();
     memset(code, 0, sizeof(code));
     memset(qr, 0, sizeof(qr));

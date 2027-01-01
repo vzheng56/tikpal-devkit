@@ -17,6 +17,7 @@
 #include "yk_codec.h"
 #include "yk_http.h"
 #include "yk_locale.h"
+#include "yk_apps_path.h"
 #include "yk_sse.h"
 #include "yk_voice_consent.h"
 #include "yk_voice_store.h"
@@ -361,23 +362,31 @@ bool yk_cloud_setting(const char *key, char *out, size_t size) {
 
 /**
  * One call with the app's token, tried again once with a new token when it expired. ESP_OK for a 2xx answer;
- * `res` holds the body either way (yk_http_free), and `*code` the refusal as the API names it.
+ * `res` holds the body either way (yk_http_free), up to `body_max` bytes of it (0: YK_HTTP_BODY_MAX), and `*code` the
+ * refusal as the API names it.
  */
-/** On `kept`'s connection when it holds one (yk_http_send_kept), else on a new one (yk_http_send_max; body_max 0: 32 KB). */
+/** call_max on `kept`'s connection when it holds one (yk_http_send_kept), else on a new one. `go_on` (NULL: never stops,
+ *  as ever): asked before the token and as the request goes (yk_http_send_while); no: STOPPED. */
 static esp_err_t call_on(yk_http_kept_t *kept, esp_http_client_method_t method, const char *path,
                          const char *content_type, const uint8_t *body, size_t len, int timeout_ms, size_t body_max,
-                         yk_http_response_t *res, const char **code) {
+                         bool (*go_on)(void), yk_http_response_t *res, const char **code) {
     memset(res, 0, sizeof(*res));
     for (int attempt = 0; attempt < 2; attempt++) {
         char token[512];
+        if (go_on && !go_on()) {
+            *code = "STOPPED";
+            return ESP_FAIL;
+        }
         if (yk_account_token(token, sizeof(token), code) != ESP_OK) return ESP_FAIL;
         if (yk_http_prepare(code) != ESP_OK) return ESP_FAIL;
-        const esp_err_t sent = kept ? yk_http_send_kept(kept, method, path, token, content_type, body, len, timeout_ms,
-                                                        body_max, res)
-                                    : yk_http_send_max(method, path, token, content_type, body, len, timeout_ms, body_max,
-                                                       res);
+        const esp_err_t sent = kept    ? yk_http_send_kept(kept, method, path, token, content_type, body, len, timeout_ms,
+                                                           body_max, res)
+                               : go_on ? yk_http_send_while(method, path, token, content_type, body, len, timeout_ms,
+                                                            body_max, go_on, res)
+                                       : yk_http_send_max(method, path, token, content_type, body, len, timeout_ms, body_max,
+                                                          res);
         if (sent != ESP_OK) {
-            *code = "NETWORK";
+            *code = go_on && sent == ESP_ERR_INVALID_STATE ? "STOPPED" : "NETWORK";
             return ESP_FAIL;
         }
         if (res->status >= 200 && res->status < 300) return ESP_OK;
@@ -388,9 +397,14 @@ static esp_err_t call_on(yk_http_kept_t *kept, esp_http_client_method_t method, 
     }
     return ESP_FAIL;
 }
+static esp_err_t call_max(esp_http_client_method_t method, const char *path, const char *content_type,
+                          const uint8_t *body, size_t len, int timeout_ms, size_t body_max, yk_http_response_t *res,
+                          const char **code) {
+    return call_on(NULL, method, path, content_type, body, len, timeout_ms, body_max, NULL, res, code);
+}
 static esp_err_t call(esp_http_client_method_t method, const char *path, const char *content_type, const uint8_t *body,
                       size_t len, int timeout_ms, yk_http_response_t *res, const char **code) {
-    return call_on(NULL, method, path, content_type, body, len, timeout_ms, 0, res, code);
+    return call_max(method, path, content_type, body, len, timeout_ms, 0, res, code);
 }
 static esp_err_t call_json(esp_http_client_method_t method, const char *path, const char *json, int timeout_ms,
                            yk_http_response_t *res, const char **code) {
@@ -421,7 +435,7 @@ esp_err_t yk_cloud_asr(const uint8_t *audio, size_t len, yk_cloud_format_t forma
     if (voice_held("asr", code, &s_asr_consent)) return ESP_FAIL;
     yk_http_response_t res;
     esp_err_t err = call_on(&s_asr_kept, HTTP_METHOD_POST, path,
-                            format == YK_CLOUD_OGG_OPUS ? "audio/ogg" : "audio/wav", audio, len, 30000, 0, &res, code);
+                            format == YK_CLOUD_OGG_OPUS ? "audio/ogg" : "audio/wav", audio, len, 30000, 0, NULL, &res, code);
     s_asr_consent = refused_for(err, &res);  // why, beside the code: never instead
     if (err == ESP_OK && !yk_api_asr(res.body, out)) {
         *code = "SERVER";
@@ -788,19 +802,29 @@ esp_err_t yk_cloud_inbox(const char *since, yk_cloud_inbox_fn on_item, void *ctx
     return err;
 }
 
-esp_err_t yk_cloud_apps(const char *layout, const char *lang, char **json, const char **code) {
+esp_err_t yk_cloud_apps_while(const char *layout, const char *lang, int max, bool icon_color, bool (*go_on)(void),
+                              char **json, const char **code) {
     *json = NULL;
-    char path[96];
-    snprintf(path, sizeof(path), "/device/v1/apps?layout=%s&lang=%s", layout ? layout : "yaykit-v1",
-             yk_locale_catalog(lang));  // "zh…" Chinese, any other English (#545)
-    yk_http_response_t res;
-    const esp_err_t err = call(HTTP_METHOD_GET, path, NULL, NULL, 0, 15000, &res, code);
+    char path[128];
+    yk_api_apps_path(path, sizeof(path), layout, lang, max, icon_color);
+    yk_http_response_t res;  // the newer query's answer up to 48 KB, yk_cloud_apps()'s 32 KB as ever
+    const esp_err_t err = call_on(NULL, HTTP_METHOD_GET, path, NULL, NULL, 0, 15000, yk_api_apps_body_max(max, icon_color),
+                                  go_on, &res, code);
     if (err == ESP_OK) {
         *json = res.body;  // the caller's now
         res.body = NULL;
     }
     yk_http_free(&res);
     return err;
+}
+
+esp_err_t yk_cloud_apps_with(const char *layout, const char *lang, int max, bool icon_color, char **json,
+                             const char **code) {
+    return yk_cloud_apps_while(layout, lang, max, icon_color, NULL, json, code);
+}
+
+esp_err_t yk_cloud_apps(const char *layout, const char *lang, char **json, const char **code) {
+    return yk_cloud_apps_with(layout, lang, 0, false, json, code);
 }
 
 /** A slug or a version as a query value as it is: letters, digits, '.', '-', '_' only (nothing to escape). */
@@ -1066,6 +1090,51 @@ esp_err_t yk_cloud_status_text(const char *json, const char **code) {
     yk_http_free(&res);
     return err;
 }
+
+// R-022 深睡定时醒: Yay's development builds, and its release since 0.3.5 (CONFIG_YAY_DOZE, Yay's main/Kconfig.projbuild).
+#if CONFIG_YAY_DEV || CONFIG_YAY_DOZE
+esp_err_t yk_cloud_wake(const char *json, int timeout_ms, char **answer, const char **code) {
+    *answer = NULL;
+    yk_http_response_t res;
+    const esp_err_t err = call_json(HTTP_METHOD_POST, "/device/v1/wake", json, timeout_ms, &res, code);
+    if (err == ESP_OK) {
+        *answer = res.body;  // PSRAM (yk_http's): the caller's to free()
+        res.body = NULL;
+    }
+    yk_http_free(&res);
+    return err;
+}
+
+esp_err_t yk_cloud_wake_pass(const char *pass, const char *json, int timeout_ms, char **answer, const char **code) {
+    *answer = NULL;
+    *code = "-";
+    if (!pass || !pass[0] || !json) {
+        *code = "BAD_REQUEST";
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (yk_http_prepare(code) != ESP_OK) return ESP_FAIL;
+    yk_http_response_t res;
+    memset(&res, 0, sizeof(res));
+    // The pass as the bearer, for this route alone. No token fetched, none dropped: a pass the service no longer takes
+    // (401 TOKEN_EXPIRED) says nothing of the device's token, so handle_refusal is not asked; the caller gets one then.
+    if (yk_http_send_max(HTTP_METHOD_POST, "/device/v1/wake", pass, "application/json", (const uint8_t *)json,
+                         strlen(json), timeout_ms, 0, &res) != ESP_OK) {
+        *code = "NETWORK";
+        yk_http_free(&res);
+        return ESP_FAIL;
+    }
+    if (res.status >= 200 && res.status < 300) {
+        *answer = res.body;  // PSRAM (yk_http's): the caller's to free()
+        res.body = NULL;
+        yk_http_free(&res);
+        return ESP_OK;
+    }
+    *code = yk_api_error_code(res.body);
+    ESP_LOGW(TAG, "/device/v1/wake with its pass refused: HTTP %d %s", res.status, *code);  // never the pass itself
+    yk_http_free(&res);
+    return ESP_FAIL;
+}
+#endif
 
 esp_err_t yk_cloud_status(const cJSON *report, const char **code) {
     char *json = cJSON_PrintUnformatted(report);

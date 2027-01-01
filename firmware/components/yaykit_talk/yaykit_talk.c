@@ -57,6 +57,7 @@ typedef struct {
     q_kind_t kind;
     yk_tsm_input_type_t in;  // Q_SRV, Q_NET
     char turn[YK_TALK_TURN_LEN + 1], text[TEXT_MAX], lang[8], muted[12], code[32], id[41];
+    char reset_at[32];  // Q_NET hello.ok's credits, Q_SRV error's (CREDITS_EXHAUSTED): "" not said
     int line, credits;
     bool fix;
     uint8_t consent;  // Q_SRV error: yk_srv_msg_t.consent (两套部署 · 语音单独同意 V3), 0 none
@@ -81,6 +82,7 @@ static struct {
     yk_tsm_t sm;
     bool speak_ended;  // the reply's end has been given to the speaker for this turn
     int credits;       // the account's points left, as last heard (hello.ok, reply.end, an error); -1 not yet
+    char reset_at[32]; // when they come back, as last said (hello.ok, a CREDITS_EXHAUSTED): the END's (点数周清)
     char muted[12];    // this turn's reply.end's, until its END
     int unmute;        // the volume before a mute (RAM only)
     int64_t prefs_due_ms;  // the loop's
@@ -269,6 +271,7 @@ static void on_message(const yk_srv_msg_t *m, void *ctx) {
         q->kind = Q_NET;
         q->in = YK_TSM_NET_UP;
         q->credits = m->credits_remaining;
+        copy(q->reset_at, sizeof(q->reset_at), m->reset_at);
         q->msg = copy_msg(m);  // the app hears of it from the loop (YK_TALK_EV_MESSAGE)
         break;
     }
@@ -289,6 +292,7 @@ static void on_message(const yk_srv_msg_t *m, void *ctx) {
         copy(q->code, sizeof(q->code), m->code);
         q->consent = m->consent;  // V3: the end says the account has not agreed to voice (yk_talk_sm.c)
         q->credits = m->has_credits ? m->credits_remaining : -1;
+        copy(q->reset_at, sizeof(q->reset_at), m->reset_at);  // CREDITS_EXHAUSTED's, when it says
         if (T.production && !strcmp(m->code, "TOKEN_EXPIRED")) yk_account_token_expired();
         break;
     case YK_SRV_ACTION:
@@ -490,7 +494,7 @@ static void apply(const yk_tsm_fx_t *f, const q_item_t *q) {
     }
     case YK_TSM_ENDED: {
         yk_talk_event_t ev = {.type = YK_TALK_EV_END, .turn = f->turn, .end = f->end, .muted = T.muted,
-                              .credits = T.credits};
+                              .credits = T.credits, .reset_at = T.reset_at};
         printf("YK_TALK turn id=%s stage=end end=%s\n", f->turn, yk_talk_end_name(f->end));
         mem_line("turn");
         emit(&ev);
@@ -517,6 +521,7 @@ static void feed(yk_tsm_input_type_t type, const q_item_t *q, int64_t at_ms) {
     if (type == YK_TSM_REPLY_END && q && T.sm.turn_open && !strcmp(q->turn, T.sm.turn))
         copy(T.muted, sizeof(T.muted), q->muted);
     if (q && q->credits >= 0) T.credits = q->credits;  // hello.ok, reply.end, an error: the account's points left
+    if (q && q->reset_at[0]) copy(T.reset_at, sizeof(T.reset_at), q->reset_at);  // hello.ok, a CREDITS_EXHAUSTED
     yk_tsm_feed(&T.sm, &in);
     for (int i = 0; i < T.sm.fx_count; i++)
         if (!tells_app(T.sm.fx[i].type)) apply(&T.sm.fx[i], q);

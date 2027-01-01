@@ -258,6 +258,8 @@ yk_guard_action_t yk_boot_guard(uint8_t stored, yk_reset_t reset, bool is_home, 
 }
 
 // The built-in names, Chinese and English (each firmware's app.json; the template's Chinese one as it always was).
+// The store's apps (B-050, 12-08): their names in the store (GET /v1/store/apps?lang=zh|en, the overseas list's 18),
+// for an app on the card or in a slot that no list in the owner's account gives a name (the CN one lists 3).
 static const struct {
     const char *slug, *zh, *en;
 } NAMES[] = {
@@ -265,11 +267,25 @@ static const struct {
     {"party-play", "聚会玩", "Party Play"},
     {"language-buddy", "口语陪练", "Language Buddy"},
     {"homework-buddy", "作业伙伴", "Homework Buddy"},
-    {"breathe", "呼吸之间", "Breathe"},
+    {"breathe", "呼吸之间", "Breathe Easy"},
     {"template", "扩展模板", "Counter Template"},
     {"tikpal", "Tikpal 原厂", "Tikpal Classic"},  // the old Tikpal factory firmware, not the main firmware
     {"recording-card", "录音卡", "Recording Card"},
     {"translator", "面对面翻译", "Face to Face"},
+    {"selfie", "自拍屏", "Selfie Screen"},
+    {"with-you", "此刻", "Moment"},
+    {"night-light", "小夜灯", "Night Light"},
+    {"glow-ornament", "摆件", "Glow Ornaments"},
+    {"muyu", "敲木鱼", "Wooden Fish"},
+    {"pomodoro", "番茄钟", "Pomodoro"},
+    {"pixel-pulse", "像素悸动", "Pixel Pulse"},
+    {"pixel-keep", "像素守城", "Pixel Keep"},
+    {"seal-maze", "海豹回家", "Seal Home"},
+    {"bedtime-stories", "晚安故事", "Bedtime Stories"},
+    {"ambience", "环境音", "Ambience"},
+    {"mystic-ball", "答案球", "Mystic Ball"},
+    {"dial-racer", "掌上赛道", "Tilt Rally"},
+    {"home-switch", "家电开关", "Home Switch"},
 };
 
 const char *yk_app_table_name(const char *slug, bool english) {

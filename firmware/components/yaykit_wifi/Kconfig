@@ -1,0 +1,14 @@
+menu "Yaykit Wi-Fi"
+
+    config YK_WIFI_DEV_FAULTS
+        bool "Wi-Fi going wrong on purpose, for a bench (development builds)"
+        default n
+        depends on YAY_DEV
+        help
+            yk_wifi_dev.h: the router gone (no_ap), the password refused (bad_key), no address (no_ip), set with
+            `wifi_fault` or yk_wifi_dev_fault(), for R-022's dark wakes on a bench. The link wraps esp_wifi_connect()
+            for it; nothing remembered or stored changes. Off, none of it is built or linked and every firmware builds
+            as before (a release's image byte for byte). Only the main firmware's development build sets it
+            (yay/sdkconfig.defaults); YAY_DEV is off in a release, and so is this.
+
+endmenu

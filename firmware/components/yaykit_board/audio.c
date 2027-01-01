@@ -15,6 +15,9 @@ static esp_codec_dev_handle_t        s_mic;
 static const audio_codec_ctrl_if_t *s_spk_ctrl;
 static uint32_t                      s_rate; /* 0 until started */
 static uint32_t                      s_frame_samples, s_frames;
+/* The transmit channel (it also clocks the port) and its DMA in the speaker's format, as started: all its buffers. */
+static i2s_chan_handle_t             s_tx;
+static uint32_t                      s_tx_dma_bytes;
 
 /* The microphones set up once (audio_mic_setup): the I2S data interface the two codec devices share, the ES7210's
  * own interface and the config it was made with (audio_mic_reset opens it again from that). */
@@ -164,6 +167,9 @@ esp_err_t audio_init_cfg(const audio_config_t *cfg)
     s_rate = sample_rate;
     s_frame_samples = chan.dma_frame_num;
     s_frames = chan.dma_desc_num;
+    s_tx = tx;
+    i2s_chan_info_t tx_info = { 0 };
+    if (i2s_channel_get_info(tx, &tx_info) == ESP_OK) s_tx_dma_bytes = tx_info.total_dma_buf_size;
     ESP_LOGI(TAG, "ready: %u Hz, DMA %u x %u ms, speaker %s, microphones %s", (unsigned)sample_rate,
              (unsigned)frames, (unsigned)frame_ms, s_spk ? "ok" : "-", s_mic ? "ok (4 ch TDM)" : "-");
     return ESP_OK;
@@ -192,6 +198,31 @@ static void i2s_quiet(bool quiet)
     esp_log_level_set("i2s_common", quiet ? ESP_LOG_NONE : ESP_LOG_ERROR);
 }
 
+static uint32_t tx_dma_bytes(void)
+{
+    i2s_chan_info_t info = { 0 };
+    return s_tx && i2s_channel_get_info(s_tx, &info) == ESP_OK ? info.total_dma_buf_size : 0;
+}
+
+/* Opened with the speaker's codec device closed, the microphones leave the transmit channel in their format:
+ * esp_codec_dev 1.5.11 makes its data 32 bits wide, so that it clocks 4 x 16-bit TDM, and IDF sizes the DMA by the data
+ * width, 8 x 2,560 bytes where the speaker's format has 8 x 1,280 (yaykit_speak's yk_speak_open_for_mic says the same).
+ * Not listening, the speaker's format is enough: back to it, as the speaker's own open does (yk_speak_reclaim), and
+ * running again, since it clocks the port. With the speaker open the DMA never grew (its data stays 16 bits), so its
+ * size alone says the speaker is closed. Returns the DMA's size before, for the log. */
+static uint32_t tx_back_to_speaker(void)
+{
+    const uint32_t was = tx_dma_bytes();
+    if (s_mic_listening || !s_tx_dma_bytes || was <= s_tx_dma_bytes) return was;
+    esp_codec_dev_sample_info_t fs = { .sample_rate = s_rate, .channel = 2, .bits_per_sample = 16 };
+    i2s_quiet(true);
+    int r = s_data_if->set_fmt(s_data_if, ESP_CODEC_DEV_TYPE_OUT, &fs); /* stops it, then its format and DMA */
+    if (r == ESP_CODEC_DEV_OK && i2s_channel_enable(s_tx) != ESP_OK) r = ESP_CODEC_DEV_DRV_ERR;
+    i2s_quiet(false);
+    if (r != ESP_CODEC_DEV_OK) ESP_LOGE(TAG, "transmit channel back to the speaker's format: %d", r);
+    return was;
+}
+
 esp_err_t audio_mic_setup(void)
 {
     if (s_mic_set_up) return ESP_OK;
@@ -213,7 +244,12 @@ esp_err_t audio_mic_setup(void)
     if (r != ESP_CODEC_DEV_OK) ESP_LOGW(TAG, "ES7210 gain: %d", r);
     s_mic_set_up = s_mic_powered = s_mic_listening = true;
     const esp_err_t off = audio_mic_listen(false);
-    ESP_LOGI(TAG, "microphones set up: %u Hz, %.0f dB, powered, not listening", (unsigned)s_rate, s_mic_gain);
+    /* That open, at boot with the speaker closed, made the transmit channel's DMA twice as big; kept so from here, it
+     * was 10,240 bytes less internal RAM until the speaker's first open: under the first TLS handshakes (Homework Buddy
+     * 0.2.2, docs/delivery/2026-11-28-作业伙伴-内部RAM-少11KB.md). */
+    const uint32_t tx_was = tx_back_to_speaker();
+    ESP_LOGI(TAG, "microphones set up: %u Hz, %.0f dB, powered, not listening; transmit DMA %u -> %u bytes",
+             (unsigned)s_rate, s_mic_gain, (unsigned)tx_was, (unsigned)tx_dma_bytes());
     return off;
 }
 
@@ -290,7 +326,10 @@ esp_err_t audio_mic_reset(void)
     if (r == ESP_CODEC_DEV_OK) r = esp_codec_dev_set_in_gain(s_mic, s_mic_gain);
     s_mic_powered = r == ESP_CODEC_DEV_OK;
     s_mic_listening = true; /* esp_codec_dev_open() turned the channel on, whatever it returned */
-    if (!listening) audio_mic_listen(false);
+    if (!listening) {
+        audio_mic_listen(false);
+        tx_back_to_speaker(); /* the open above, as at the set-up */
+    }
     if (r != ESP_CODEC_DEV_OK) ESP_LOGE(TAG, "ES7210 reset: %d", r);
     return r == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }

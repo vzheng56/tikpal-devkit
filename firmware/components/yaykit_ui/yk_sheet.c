@@ -185,8 +185,9 @@ yk_sheet_t *yk_sheet_create(lv_obj_t *parent, lv_event_cb_t on_dim, void *dim_ct
     lv_obj_set_clickable(s->panel, true);
     s->clock = text(s->panel, 83, 96, 300, 32, YK_INK, LV_TEXT_ALIGN_CENTER);
     // The rows from 96 px down the screen: 294 wide (x 86..380), in the safe circle (r 200) from the first row's glyphs
-    // down (84..382 at y 100, wider below). The names are short (「今天还能用」 is 90 px at 18); the values get the rest, 196: a
-    // network's name with its signal (「Xiaomi_5334 · 信号好」, 182) fits on one line (on device, 11-02: at 180 it was cut).
+    // down (84..382 at y 100, wider below). The names are short (「今天还能用」 was 90 px at 18, 「还能用」 since 点数周清);
+    // the values get the rest, 196: a network's name with its signal (「Xiaomi_5334 · 信号好」, 182) fits on one line
+    // (on device, 11-02: at 180 it was cut).
     s->rows = box(s->panel, 86, ROWS_Y, 294, YK_SHEET_ROWS * ROW_H, -1);
     for (int i = 0; i < YK_SHEET_ROWS; i++) {
         s->name[i] = text(s->rows, 0, i * ROW_H, 110, YK_SIZE_STATUS, YK_INK2, LV_TEXT_ALIGN_LEFT);

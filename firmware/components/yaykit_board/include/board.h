@@ -108,6 +108,10 @@ typedef struct {
     /* Added in Yay 0.3: the ADC's calibration against the SW6106 that `mv` is multiplied by, in 10000 parts (10000:
      * never calibrated; yk_board_logic.h YK_BOARD_CAL_*). */
     int cal_k;
+    /* Added in Yay 0.3.5: the charging rise taken off this reading for the number, mV: the charge current times 0.48 Ω
+     * (at most 330), 0 the first minute after plugging in or starting while the current is not read, 120 after it
+     * (yk_board_logic.h yk_board_charge_rise_mv); 0 on the battery. */
+    int rise_mv;
 } board_battery_t;
 esp_err_t board_battery(board_battery_t *out);
 /* The ADC's calibration in use (Yay 0.3), in 10000 parts: 10000 until a plugging gave one (kept in NVS yk_board). */
@@ -157,8 +161,10 @@ esp_err_t board_display_sleep(void);
 esp_err_t board_display_wake(int percent);
 /* Deep sleep (the battery's, P25), called last before esp_deep_sleep_start(): with `panel`, the SH8601 goes from
  * display off into sleep-in (0x10; the caller holds board_lock(), the panel shares the SPI bus with drawing); then
- * the peripheral power (GPIO21) goes off and is held off through the sleep. I2C and the panel are gone after it.
- * GPIO21 is an RTC pad: the hold outlives the wake and a software restart, so board_sleep_release() lets it go. */
+ * the peripheral power (GPIO21) and the speaker amplifier (GPIO43) go low and are held off through the sleep, set up
+ * this start or not (Yay's dark wake sets up neither; GPIO43 is U0TXD after a reset, idling high). I2C and the panel
+ * are gone after it. GPIO21 is an RTC pad: the hold outlives the wake and a software restart, so
+ * board_sleep_release() lets it go; GPIO43's yaykit_speak lets go of at its init. */
 esp_err_t board_sleep_prepare(bool panel);
 /* The hold board_sleep_prepare() left on GPIO21, released (nothing when there is none). board_init() calls it; Yay
  * calls it first thing at start, before anything may restart into firmware that does not know of the hold. */
@@ -217,6 +223,15 @@ esp_err_t board_pref_set_buddy_name(const char *name);
 #define BOARD_COLORWAY_COUNT 5
 int       board_pref_colorway(void);                /* BOARD_COLORWAY_*; missing or unknown: BOARD_COLORWAY_ORIGINAL */
 esp_err_t board_pref_set_colorway(int colorway);    /* the main firmware's; unknown values are stored as the original */
+/* The idle rules (Yay 0.3.5, docs/delivery/2026-12-08-熄屏统一和深睡间隔.md 4; YK_PREF_IDLE_RULES): key `idle_rules`, a
+ * u8. The main firmware writes what hello.ok's idleRules last said (1 the new rules; left out, 0 or one it does not
+ * know: 0) and goes by it offline; extensions only read it (yaykit_app: back to Yay after 30 idle dark minutes only at 1).
+ * Never written (a Yay before 0.3.5), or a value this build does not know: 0, the rules before. Added like the
+ * colourway: YK_API_LEVEL stays. */
+#define BOARD_IDLE_RULES_BEFORE 0
+#define BOARD_IDLE_RULES_035 1
+int       board_pref_idle_rules(void);              /* BOARD_IDLE_RULES_*; missing or unknown: BOARD_IDLE_RULES_BEFORE */
+esp_err_t board_pref_set_idle_rules(int rules);     /* the main firmware's; unknown values are stored as 0 */
 /* The time zone (0.1.14, YK_PREF_TZ; docs/delivery/2026-11-02-system-pulldown.md 8): key `tz`, the POSIX TZ string
  * newlib reads ("CST-8"), at most 63 characters. The main firmware writes it whenever it knows the account's zone
  * (and removes it when it does not); apps only read it, for the system pull-down's clock. Added like the buddy:
@@ -274,3 +289,11 @@ void board_rtc_init(void);
 void board_rtc_save(void);
 /* Did board_rtc_init() find a usable time? */
 bool board_rtc_restored(void);
+
+/* Development (Yay 0.3.4, added; B-043): how long LVGL's handing a band to the panel spends in
+ * esp_lcd_panel_draw_bitmap (the window's two commands, the write command, the transfer queued; not the transfer
+ * itself). board_lcd_timing(true) times it from now (the adapter's draw-bitmap hook) and zeroes the sums; false takes
+ * the hook off again, and nothing is timed: a firmware that never calls it sends as before. Under board_lock(). */
+esp_err_t board_lcd_timing(bool on);
+/* The sums since it was put on: µs inside draw_bitmap and the bands sent. */
+void      board_lcd_timing_get(int64_t *bitmap_us, uint32_t *bands);

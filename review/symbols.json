@@ -369,6 +369,53 @@
     },
     {
       "match": [
+        "yk_install_keys_off_*",
+        "yk_install_key_off_*"
+      ],
+      "kitCheck": true,
+      "why": {
+        "zh": "这是主固件装应用、更新时用的：哪些发布钥匙作废了。扩展不装镜像，改了会让整台设备认不对签名。函数虽然在 `yaykit_install` 的头文件里，应用不能调。",
+        "en": "These are the main firmware's, for installing apps and updates: which release keys are no longer trusted. An app installs no images, and changing them makes the whole device judge signatures wrongly: though `yaykit_install`'s headers declare them, an app may not call them."
+      },
+      "fix": {
+        "zh": "装应用、更新归主固件和商城，应用不用管。",
+        "en": "Installing and updating belong to the main firmware and the store; leave them to it."
+      }
+    },
+    {
+      "match": [
+        "board_pref_set_idle_rules",
+        "board_rtc_dev_*",
+        "yk_wifi_dev_*",
+        "yk_more_dev_*"
+      ],
+      "kitCheck": true,
+      "why": {
+        "zh": "这些改的是整台设备的规矩，或者只给我们在台架上测试用：放着不动多久熄屏、睡觉归主固件和用户定，时钟芯片的寄存器、故意弄坏的 Wi-Fi 只有开发版才有。函数虽然在头文件里，应用不能调。",
+        "en": "These change the whole device's rules, or are ours for the bench: when an idle device turns its screen off and sleeps is the main firmware's and the user's to set, and the clock chip's registers and Wi-Fi made to fail on purpose are in development builds only. Though the headers declare them, an app may not call them."
+      },
+      "fix": {
+        "zh": "熄屏用 `yk_app_screen_off()`、`yk_app_keep_awake()`；看时间用 `time()`。",
+        "en": "For the screen use `yk_app_screen_off()` and `yk_app_keep_awake()`; for the time, `time()`."
+      }
+    },
+    {
+      "match": [
+        "yk_cloud_wake",
+        "yk_cloud_wake_*"
+      ],
+      "kitCheck": true,
+      "why": {
+        "zh": "这些是主固件自己用的：深睡里定时醒来问云端。应用调了会弄乱整台设备的深睡，正式版里有的根本没编进去。函数虽然在头文件里，应用不能调。",
+        "en": "These are the main firmware's own: waking from deep sleep to ask the cloud. An app calling them upsets the whole device's deep sleep, and some are not even built into a release. Though the headers declare them, an app may not call them."
+      },
+      "fix": {
+        "zh": "深睡和定时醒来归主固件；你的应用要黑着屏干活，用 `yk_app_keep_awake()`。",
+        "en": "Deep sleep and its timed wakes belong to the main firmware; for work with the screen dark, use `yk_app_keep_awake()`."
+      }
+    },
+    {
+      "match": [
         "esp_vfs_fat_*",
         "sdmmc_*",
         "sdspi_*",

@@ -34,6 +34,9 @@ idf_component_register(SRCS "yaykit_ui.c" "yk_ui_pair.c" "yk_ui_logic.c" "yk_rim
 if(DEFINED CONFIG_YK_UI_PIP_BUILTIN AND NOT CONFIG_YK_UI_PIP_BUILTIN)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE YAY_ART_PACKED)
 endif()
+# 「我的应用」 draws every frame of a drag pixel by pixel (Yay 0.3.4 B-043, 固件总策划 12-03): that one file for speed,
+# the rest of the firmware for size as before. Nothing moved into IRAM.
+set_source_files_properties(yk_more.c PROPERTIES COMPILE_OPTIONS "-O2")
 # Every Yay is the user's buddy (Kconfig YK_UI_BUDDY_DEFAULT, on unless a firmware turns it off; development kit 1.10):
 # yk_yay_create() hangs the current buddy's pack (yk_yay_buddy.c). Yay hangs its packs itself and turns it off.
 if(CONFIG_YK_UI_BUDDY_DEFAULT OR NOT DEFINED CONFIG_YK_UI_BUDDY_DEFAULT)

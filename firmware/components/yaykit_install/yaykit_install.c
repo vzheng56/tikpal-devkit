@@ -23,6 +23,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lwip/sockets.h"
 #include "nvs.h"
 #include "sdkconfig.h"
 #include "yaykit_app.h"
@@ -173,6 +174,7 @@ esp_err_t yk_install_cancel(void) {
     if (!ok && f.writing) printf("YK_INSTALL cancel refused: writing the slot\n");
     return ok ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
+
 
 bool yk_install_writing(void) { return s_writing; }
 
@@ -432,12 +434,74 @@ static void cache_save(void) {
     free(blob);
 }
 
+// ---------------------------------------------------------------- 钥匙作废名单 (Yay 0.3.9, yk_install_keys.h)
+
+#define KEY_OFF_NS "yk_sys"    // the system's: Yay's factory reset keeps this key (yay_reset.c KEEP)
+#define KEY_OFF_KEY "key_off"  // the ids, 16 characters each (yk_install_key_off_encode)
+_Static_assert(YK_INSTALL_KEYS_OFF_MAX == YK_INSTALL_KEY_OFF_MAX, "yaykit_install.h, yk_install_keys.h");
+
+// As NVS keeps it. Written by yk_install_init (at start) and yk_install_keys_off_take (the caller's one task, Yay's loop)
+// only; the keys in effect are yk_install_keys.c's, one word any task reads. 137 bytes in PSRAM where .bss may go there.
+EXT_RAM_BSS_ATTR static yk_install_key_off_t s_key_off;
+
+/** The list in effect, and said: each one kept for the 保险 (Yay would have no key left) on its own line. */
+static void key_off_apply(void) {
+    const uint8_t kept = yk_install_key_off_use(&s_key_off);
+    for (int i = 0; i < s_key_off.n; i++)
+        if (kept & (1u << i)) printf("YK_INSTALL key_off kept id=%s: Yay would have no key left\n", s_key_off.id[i]);
+    int off = 0;
+    for (int i = 0; i < s_key_off.n; i++) off += yk_install_key_off(s_key_off.id[i]);
+    if (s_key_off.n) printf("YK_INSTALL key_off listed=%d off=%d\n", s_key_off.n, off);
+}
+
+static void key_off_load(void) {
+    char blob[YK_INSTALL_KEY_OFF_MAX * 16];
+    size_t len = sizeof(blob);
+    nvs_handle_t h;
+    memset(&s_key_off, 0, sizeof(s_key_off));
+    if (nvs_open(KEY_OFF_NS, NVS_READONLY, &h) != ESP_OK) return;
+    const esp_err_t err = nvs_get_blob(h, KEY_OFF_KEY, blob, &len);
+    nvs_close(h);
+    // One this firmware cannot read is left as it is (a later firmware's, longer): none in effect here.
+    if (err == ESP_OK && !yk_install_key_off_decode(&s_key_off, blob, len))
+        printf("YK_INSTALL key_off unread bytes=%u\n", (unsigned)len);
+}
+
+static bool key_off_save(void) {
+    char blob[YK_INSTALL_KEY_OFF_MAX * 16];
+    const size_t len = yk_install_key_off_encode(&s_key_off, blob, sizeof(blob));
+    nvs_handle_t h;
+    if (!len || nvs_open(KEY_OFF_NS, NVS_READWRITE, &h) != ESP_OK) return false;
+    const bool ok = nvs_set_blob(h, KEY_OFF_KEY, blob, len) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+bool yk_install_keys_off_take(const char (*ids)[17], int n) {
+    if (!ids || n <= 0) return false;
+    uint32_t before = 0;  // which of the list were off: a bit each, in its order
+    for (int i = 0; i < s_key_off.n; i++) before |= (uint32_t)yk_install_key_off(s_key_off.id[i]) << i;
+    int full = 0;
+    const int added = yk_install_key_off_add(&s_key_off, ids, n, &full);
+    if (full) printf("YK_INSTALL key_off full listed=%d left_out=%d\n", s_key_off.n, full);
+    if (!added) return false;
+    const bool saved = key_off_save();
+    for (int i = s_key_off.n - added; i < s_key_off.n; i++)
+        printf("YK_INSTALL key_off added id=%s saved=%d\n", s_key_off.id[i], saved);
+    key_off_apply();
+    bool newly = false;
+    for (int i = 0; i < s_key_off.n; i++) newly |= yk_install_key_off(s_key_off.id[i]) && !(before & (1u << i));
+    return newly;
+}
+
 esp_err_t yk_install_init(void) {
     lock();
     cache_load();
     const int count = s_cache.count;
     unlock();
     ESP_LOGI(TAG, "package cache: %s, %d image(s)", s_cache_part ? "ready" : "no partition", count);
+    key_off_load();
+    key_off_apply();
     return ESP_OK;
 }
 
@@ -598,6 +662,7 @@ int yk_install_cache_list(yk_install_cached_t *out, int max) {
     for (int k = 0; k < all && n < max; k++) {
         const yk_cache_entry_t *e = &s_cache.e[order[k]];
         if (yk_cache_is_backup(e)) continue;  // only to put its app back, never offered
+        if (yk_install_key_off_signed(e->signature)) continue;  // 钥匙作废名单: would not be installed
         memset(&out[n], 0, sizeof(out[n]));
         copy(out[n].slug, sizeof(out[n].slug), e->slug);
         copy(out[n].name, sizeof(out[n].name), e->name);
@@ -612,9 +677,10 @@ int yk_install_cache_list(yk_install_cached_t *out, int max) {
 esp_err_t yk_install_cache_manifest(const char *slug, yk_install_manifest_t *out) {
     lock();
     cache_load();
-    int i = -1;  // the newest signed one (a backup without a signature is never installed this way)
+    int i = -1;  // the newest signed one (a backup without a signature is never installed this way), not by a key that is off
     for (int k = 0; slug && k < s_cache.count; k++)
-        if (!strcmp(s_cache.e[k].slug, slug) && !yk_cache_is_backup(&s_cache.e[k]) && (i < 0 || s_cache.e[k].seq > s_cache.e[i].seq))
+        if (!strcmp(s_cache.e[k].slug, slug) && !yk_cache_is_backup(&s_cache.e[k]) &&
+            !yk_install_key_off_signed(s_cache.e[k].signature) && (i < 0 || s_cache.e[k].seq > s_cache.e[i].seq))
             i = k;
     if (i >= 0) {
         const yk_cache_entry_t *e = &s_cache.e[i];
@@ -680,6 +746,9 @@ const char *yk_install_check(const yk_install_manifest_t *m) {
                                   .board = YK_INSTALL_BOARD, .layout = YK_INSTALL_LAYOUT};
     const yk_sig_result_t verdict = yk_install_verify(&image, m->signature);  // a key for extensions only: not Yay
     if (verdict == YK_SIG_OK) return NULL;
+    // 钥匙作废名单: one of this build's keys, off (yk_install_keys.h). "unknown-key" all the same.
+    if (verdict == YK_SIG_UNKNOWN_KEY && yk_install_key_off_signed(m->signature))
+        printf("YK_INSTALL key_off id=%.16s slug=%s version=%s\n", m->signature + 5, m->slug, m->version);
     printf("YK_INSTALL_SIGNATURE %s slug=%s version=%s\n", yk_sig_result_name(verdict), m->slug, m->version);
     return "BAD_SIGNATURE";
 }
@@ -728,6 +797,7 @@ static __attribute__((noinline)) bool cache_has(const yk_install_manifest_t *m) 
 
 static const yk_install_source_t *s_source;  // the TF card, in the firmware that has one (yk_install_types.h)
 static void *s_source_ctx;
+
 
 void yk_install_set_source(const yk_install_source_t *source, void *ctx) {
     s_source_ctx = ctx;
@@ -780,11 +850,67 @@ typedef struct {
     uint32_t beside;       // yk_install_fetch: bytes that must still fit beside the image
     yk_fetch_room_t room;  // ... and what may go for their room
     char in_slot[3][32];   // YK_FETCH_ROOM_APPS_LAST: the apps in the slots (their copies go last)
+    uint32_t keep_next;    // 0.3.9 「断了能续」: where the download into the cache is kept next (yk_partial_next)
+    uint32_t keep_seq;     // ... the cache index's seq it began at
 } job_t;
 
-/** One chunk of the download into the cache (①): stopped by a cancel, which loses only this download. */
+/** How much of the image came, wherever it goes. */
+static uint32_t got(const job_t *j) { return j->sink ? j->sink_written : j->to_cache.written; }
+
+
+// ---------------------------------------------------------------- a download cut short (Yay 0.3.9 「断了能续」)
+
+#define PARTIAL_KEY "partial"
+
+static bool partial_read(yk_partial_t *p) {
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
+    uint8_t b[YK_PARTIAL_BLOB];
+    size_t n = sizeof(b);
+    const bool ok = nvs_get_blob(h, PARTIAL_KEY, b, &n) == ESP_OK && yk_partial_decode(b, n, p);
+    nvs_close(h);
+    return ok;
+}
+
+static void partial_drop(void) {
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_erase_key(h, PARTIAL_KEY) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+
+/** Reading back what came before (yk_writer_resume): a 1 ms pause after each 4 KB, as yk_install_cache_check (#555). */
+static void resume_pace(void) { vTaskDelay(1); }
+
+/** Where the download into the cache has got to, kept: it is at j->keep_next exactly. */
+static void partial_keep(job_t *j) {
+    yk_partial_t p = {.size = j->m.size, .offset = j->cache_offset, .done = j->to_cache.written, .seq = j->keep_seq};
+    copy(p.slug, sizeof(p.slug), j->m.slug);
+    copy(p.sha256, sizeof(p.sha256), j->m.sha256);
+    yk_writer_digest_so_far(&j->to_cache, p.prefix);
+    uint8_t b[YK_PARTIAL_BLOB];
+    yk_partial_encode(&p, b);
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_blob(h, PARTIAL_KEY, b, sizeof(b)) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+}
+
+/** One chunk of the download into the cache (①): stopped by a cancel, which keeps what came (yk_partial_t: up to the
+ *  last YK_PARTIAL_EVERY), for the next download of this image to go on from. */
 static const char *feed_cache(job_t *j, const uint8_t *data, uint32_t len) {
-    const char *error = yk_writer_write(&j->to_cache, data, len);
+    const char *error = NULL;
+    while (!error && len) {
+        uint32_t n = len;
+        const uint32_t w = j->to_cache.written;
+        if (w < j->keep_next && w + n > j->keep_next) n = j->keep_next - w;  // split where it is kept
+        error = yk_writer_write(&j->to_cache, data, n);
+        data += n, len -= n;
+        if (!error && j->to_cache.written == j->keep_next) {
+            if (j->keep_next < j->m.size) partial_keep(j);
+            j->keep_next = yk_partial_next(j->keep_next);
+        }
+    }
     set_done(j->base + j->to_cache.written);
     return error ? error : s_cancel ? "CANCELLED" : NULL;
 }
@@ -806,8 +932,10 @@ static const char *feed_slot(job_t *j, const uint8_t *data, uint32_t len) {
 /** One chunk into the sink (yk_install_fetch_to): stopped by a cancel, as a download into the cache. */
 static const char *feed_sink(job_t *j, const uint8_t *data, uint32_t len) {
     const char *error = j->sink->write(j->sink_ctx, data, len);
-    j->sink_written += len;
-    set_done(j->sink_written);
+    if (!error) {
+        j->sink_written += len;
+        set_done(j->sink_written);
+    }
     return error ? error : s_cancel ? "CANCELLED" : NULL;
 }
 
@@ -827,6 +955,7 @@ static const char *cache_reserve(job_t *j) {
     lock();
     cache_load();
     int64_t at = YK_CACHE_NEVER;
+    uint32_t seq = 0;
     if (s_cache_part) {
         int dropped = 0;
         const yk_cache_index_t before = s_cache;
@@ -835,14 +964,37 @@ static const char *cache_reserve(job_t *j) {
             log_dropped(&before, &s_cache, &j->keep);
             cache_save();  // what is about to be overwritten is no longer listed
         }
+        seq = s_cache.seq;
     }
     unlock();
     if (at < 0) return at == YK_CACHE_NEVER ? "TOO_LARGE" : j->keep.slug ? "UPDATING" : "NO_SPACE";
     const yk_flash_t flash = flash_of(s_cache_part);
-    const char *error = yk_writer_begin(&j->to_cache, &flash, (uint32_t)at, j->m.size, NULL, j->scratch);
-    if (error) return error;
+    // 0.3.9 「断了能续」: this very image cut short here before, nothing listed since: on from where it got to
+    yk_partial_t p;
+    const bool had = partial_read(&p);
+    uint32_t from = had ? yk_partial_from(&p, j->m.slug, j->m.sha256, j->m.size, at, seq) : 0;
+    const char *error = NULL;
+    if (from) {
+        error = yk_writer_resume(&j->to_cache, &flash, (uint32_t)at, j->m.size, from, j->scratch, j->buf, p.prefix,
+                                 resume_pace);
+        printf("YK_INSTALL_PARTIAL resume slug=%s from=%u of=%u %s\n", j->m.slug, (unsigned)from, (unsigned)j->m.size,
+               error ? error : "OK");
+        if (error) {
+            yk_writer_end(&j->to_cache);
+            from = 0;
+        }
+    } else if (had) {
+        printf("YK_INSTALL_PARTIAL dropped slug=%s done=%u for=%s\n", p.slug, (unsigned)p.done, j->m.slug);
+    }
+    if (!from) {
+        if (had) partial_drop();  // this download may write over it
+        error = yk_writer_begin(&j->to_cache, &flash, (uint32_t)at, j->m.size, NULL, j->scratch);
+        if (error) return error;
+    }
     j->caching = true;
     j->cache_offset = (uint32_t)at;
+    j->keep_seq = seq;
+    j->keep_next = yk_partial_next(from);
     return NULL;
 }
 
@@ -888,26 +1040,74 @@ static bool fail_injected(void) {
     return false;
 }
 
-/** How much of the image came, wherever it goes. */
-static uint32_t got(const job_t *j) { return j->sink ? j->sink_written : j->to_cache.written; }
-
 /** The range was ignored: from the first byte. */
 static const char *feed_restart(job_t *j) {
     if (!j->sink) {
         yk_writer_restart(&j->to_cache);
+        j->keep_next = yk_partial_next(0);
         return NULL;
     }
     j->sink_written = 0;
     return j->sink->restart(j->sink_ctx);
 }
 
-/** Downloads into the cache (①) or the sink; resumes with a range request after a dropped connection. */
-static const char *download(job_t *j) {
-    if (!yk_wifi_wait_connected(20000)) return "NO_WIFI";
+// ---- waiting for the network: a cancel ends any of it within a slice (YK_INST_WAIT_MS)
+
+#define WIFI_FIRST_MS 20000   // before the first byte
+#define WIFI_AGAIN_MS 30000   // after the network went
+#define HTTP_QUIET_MS 15000   // a server that says nothing for so long is gone (and the longest a connect takes)
+
+
+/** A pause before the next try. */
+static void rest(uint32_t ms) {
+    while (ms && !s_cancel) {
+        const uint32_t n = ms < YK_INST_WAIT_MS ? ms : YK_INST_WAIT_MS;
+        vTaskDelay(pdMS_TO_TICKS(n));
+        ms -= n;
+    }
+}
+
+/** Until Wi-Fi is joined, at most `limit_ms`. */
+static const char *net_wait(uint32_t limit_ms) {
+    for (uint32_t waited = 0;; waited += YK_INST_WAIT_MS) {
+        const bool wifi = !s_cancel && yk_wifi_wait_connected(waited ? YK_INST_WAIT_MS : 0);
+        switch (yk_inst_net_wait(s_cancel, wifi, waited, limit_ms)) {
+        case YK_NET_CANCELLED: return "CANCELLED";
+        case YK_NET_WIFI: return NULL;
+        case YK_NET_NONE: return "NO_WIFI";
+        default: break;
+        }
+    }
+}
+
+/** The connection just made: what it reads comes back every slice, so that a cancel is seen while nothing comes (joined to
+ *  a Wi-Fi that leads nowhere). The socket's own time too: mbedTLS waits in it for the rest of a record. */
+static void http_slices(esp_http_client_handle_t client) {
+    const struct timeval slice = {.tv_usec = YK_INST_WAIT_MS * 1000};
+    esp_http_client_set_timeout_ms(client, YK_INST_WAIT_MS);
+    const int sock = esp_http_client_get_socket(client);
+    if (sock >= 0) setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &slice, sizeof(slice));
+}
+
+/** The answer's headers (`buf` NULL) or its next bytes, HTTP_QUIET_MS for something to come: as esp_http_client_read, a
+ *  cancel an end like any other (0 or less). */
+static int http_next(esp_http_client_handle_t client, uint8_t *buf, int size) {
+    const int64_t since = esp_timer_get_time();
+    while (!s_cancel) {
+        const int n = buf ? esp_http_client_read(client, (char *)buf, size) : (int)esp_http_client_fetch_headers(client);
+        if (n != -ESP_ERR_HTTP_EAGAIN || esp_timer_get_time() - since >= HTTP_QUIET_MS * 1000LL) return n;
+        vTaskDelay(1);
+    }
+    return 0;
+}
+
+
+/** Over Wi-Fi, from where it got to: a range request after a dropped connection. */
+static const char *download_by_wifi(job_t *j) {
     esp_http_client_config_t cfg = {
         .url = j->m.url,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = 15000,
+        .timeout_ms = HTTP_QUIET_MS,
         .buffer_size = HTTP_RX_BUFFER,
         .buffer_size_tx = HTTP_TX_BUFFER,
         .max_redirection_count = 5,
@@ -925,9 +1125,15 @@ static const char *download(job_t *j) {
         }
         int code = 0;
         const bool failed = fail_injected();
-        for (int hops = 0; !failed && hops < 5; hops++) {
+        for (int hops = 0; !failed && !s_cancel && hops < 5; hops++) {
+            // The one wait a cancel does not cut short: the name looked up, connected and TLS made in one call of
+            // esp_http_client's, HTTP_QUIET_MS at most. Told as over before it is, the session would come back beside it:
+            // two TLS connections, more internal RAM than there is.
+            esp_http_client_set_timeout_ms(client, HTTP_QUIET_MS);
             if (esp_http_client_open(client, 0) != ESP_OK) break;
-            esp_http_client_fetch_headers(client);
+            http_slices(client);
+            http_next(client, NULL, 0);
+            if (s_cancel) break;
             code = esp_http_client_get_status_code(client);
             if (!is_redirect(code)) break;
             while (esp_http_client_read(client, (char *)j->buf, CHUNK) > 0) {}
@@ -942,23 +1148,32 @@ static const char *download(job_t *j) {
         if (code == 200 && got(j)) error = feed_restart(j);  // the range ignored: from the start
         if (!error && (code == 200 || code == 206)) {
             int n;
-            while (!error && (n = esp_http_client_read(client, (char *)j->buf, CHUNK)) > 0)
+            while (!error && (n = http_next(client, j->buf, CHUNK)) > 0)
                 error = j->sink ? feed_sink(j, j->buf, n) : feed_cache(j, j->buf, n);
         }
         esp_http_client_close(client);
         if (!error && got(j) < j->m.size) {
-            if (++failures > 5) {
+            if (s_cancel) {
+                error = "CANCELLED";
+            } else if (++failures > 5) {
                 error = "DOWNLOAD_FAILED";
             } else {
                 ESP_LOGW(TAG, "download interrupted at %u (HTTP %d), retrying", (unsigned)got(j), code);
-                vTaskDelay(pdMS_TO_TICKS(1000 * failures));
-                if (!yk_wifi_wait_connected(30000)) error = "NO_WIFI";
-                if (!error && s_cancel) error = "CANCELLED";
+                rest(1000 * failures);
+                error = net_wait(WIFI_AGAIN_MS);
             }
         }
     }
     if (client) esp_http_client_cleanup(client);
     return error;
+}
+
+/** Downloads into the cache (①) or the sink, from where a download of this image cut short before got to
+ *  (cache_reserve: yk_partial_t). Cancelled: CANCELLED, whatever the network said as it was, what came kept. */
+static const char *download(job_t *j) {
+    const char *error = net_wait(WIFI_FIRST_MS);
+    if (!error) error = download_by_wifi(j);
+    return yk_inst_download_end(error, s_cancel);
 }
 
 static const char *copy_from_cache(job_t *j, const yk_cache_entry_t *e) {
@@ -1235,6 +1450,7 @@ static const char *fetch_into_cache(job_t *j, yk_cache_entry_t *hit, const char 
     if (!error) error = download(j);
     if (!error) error = yk_writer_check(&j->to_cache, j->sha256);
     if (j->caching) yk_writer_end(&j->to_cache);
+    if (j->caching && (!error || !strcmp(error, "HASH_MISMATCH") || !strcmp(error, "SIZE_MISMATCH"))) partial_drop();
     j->caching = false;
     if (!error) {
         cache_commit(j, hit);
@@ -1540,6 +1756,8 @@ static void fetch_task(void *arg) {
         if (!error) error = download(j);
         if (!error) error = yk_writer_check(&j->to_cache, j->sha256);
         if (j->caching) yk_writer_end(&j->to_cache);
+        // whole (right, or not: from the start then) the kept point is over; cut short it stays (「断了能续」)
+        if (j->caching && (!error || !strcmp(error, "HASH_MISMATCH") || !strcmp(error, "SIZE_MISMATCH"))) partial_drop();
         j->caching = false;
         if (!error) {
             cache_commit(j, &hit);
@@ -2093,12 +2311,39 @@ static int pkg_cmd(int argc, char **argv) {
         obj = cJSON_CreateObject();
         yk_install_cache_json(obj);
         print_json("YK_PKG_CACHE", obj);
+        yk_partial_t p;
+        if (partial_read(&p))
+            printf("YK_INSTALL_PARTIAL kept slug=%s sha=%.16s done=%u of=%u offset=%#x seq=%u\n", p.slug, p.sha256,
+                   (unsigned)p.done, (unsigned)p.size, (unsigned)p.offset, (unsigned)p.seq);
         return 0;
     }
     if (!strcmp(sub, "cache")) {
         cJSON *obj = cJSON_CreateObject();
         yk_install_cache_json(obj);
         print_json("YK_PKG_CACHE", obj);
+        return 0;
+    }
+    if (!strcmp(sub, "keyoff")) {
+#if CONFIG_YAY_DEV
+        // The bench only (the list only ever grows): forgotten, as a device that never had one. Not NVS as a whole.
+        if (argc > 2 && !strcmp(argv[2], "clear")) {
+            nvs_handle_t h;
+            if (nvs_open(KEY_OFF_NS, NVS_READWRITE, &h) == ESP_OK) {
+                if (nvs_erase_key(h, KEY_OFF_KEY) == ESP_OK) nvs_commit(h);
+                nvs_close(h);
+            }
+            memset(&s_key_off, 0, sizeof(s_key_off));
+            key_off_apply();
+        }
+#endif
+        // {"listed":[ids kept, in their order],"off":[those in effect]}
+        cJSON *obj = cJSON_CreateObject(), *listed = cJSON_AddArrayToObject(obj, "listed"),
+              *off = cJSON_AddArrayToObject(obj, "off");
+        for (int i = 0; i < s_key_off.n; i++) {
+            cJSON_AddItemToArray(listed, cJSON_CreateString(s_key_off.id[i]));
+            if (yk_install_key_off(s_key_off.id[i])) cJSON_AddItemToArray(off, cJSON_CreateString(s_key_off.id[i]));
+        }
+        print_json("YK_PKG_KEYOFF", obj);
         return 0;
     }
 #if CONFIG_YAY_DEV
@@ -2155,9 +2400,9 @@ static int pkg_cmd(int argc, char **argv) {
         return 0;
     }
 #endif
-    printf("usage: pkg [status|cache]"
+    printf("usage: pkg [status|cache|keyoff]"
 #if CONFIG_YAY_DEV
-           " | install <slug> <version> <size> <sha256> <url|-> <signature> [slot|auto] [open] | cached <slug> [slot]"
+           " | keyoff clear | install <slug> <version> <size> <sha256> <url|-> <signature> [slot|auto] [open] | cached <slug> [slot]"
            " [open] | cache-slot <slot> <signature> | cancel | forget <slug>|--all | fail <n>"
 #endif
            "\n");
@@ -2173,7 +2418,7 @@ esp_err_t yk_install_register_console(void) {
     };
     const esp_console_cmd_t pkg = {
         .command = "pkg",
-        .help = "pkg [status|cache]: installing and the package cache",
+        .help = "pkg [status|cache|keyoff]: installing, the package cache and the keys that are off",
         .func = pkg_cmd,
     };
     esp_err_t err = esp_console_cmd_register(&usb);

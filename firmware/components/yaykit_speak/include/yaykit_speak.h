@@ -116,7 +116,8 @@ esp_err_t yk_speak_chime(yk_chime_t kind);
 /** Volume 0..10 (0 = muted outright: nothing is heard, cues included). Default: the device's shared volume, board_pref_volume() (P10), read at init.
  *  Sets the speaker only; to keep a change for every firmware, also board_pref_set_volume(). */
 /** Deep sleep (the battery's, P25), called last before it: the amplifier (GPIO43) off and held off through the
- *  sleep. A digital pad: the S3 lets go of it at the wake by itself. Nothing when the speaker never started. */
+ *  sleep. Nothing when the speaker never started: board_sleep_prepare(), after it, drives GPIO43 low and holds it in
+ *  any case (after a reset it is U0TXD, idling high). yk_speak_init() lets go of the hold before it sets the pin up. */
 void yk_speak_sleep(void);
 void yk_speak_volume(int level);
 int yk_speak_get_volume(void);

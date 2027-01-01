@@ -13,6 +13,8 @@
 
 #include "text_width.h"
 #include "yk_each_lang.h"
+#include "yk_more_logic.h"  // 「我的应用」's line below the name (0.3.4 第 5 份)
+#include "yk_rings.h"       // the app ring's middle (0.3.10)
 #include "yk_notice.h"
 #include "yk_round.h"
 
@@ -66,6 +68,19 @@ int main(void) {
                 snprintf(widest_is, sizeof(widest_is), "notice %d in %s", k, YK_EACH_LANG_NAME());
             }
         }
+        // 点数周清 (方案第八节): NO_CREDITS with when the points come back (yk_notice_no_credits, the override), every
+        // weekday: on the same line, so as narrow as the widest above or the line would have to go up.
+        for (int when = YK_CREDITS_BACK_UNKNOWN; when <= YK_CREDITS_BACK_IN_A_WEEK; when++)
+            for (int day = 0; day < 7; day++) {
+                char text[128];
+                const double w =
+                    text_width(yk_credits_back_words((yk_credits_back_t)when, day, true, en, text, sizeof(text)), YK_SIZE_STATUS);
+                CHECK(text[0]);
+                if (w > widest) {
+                    widest = w;
+                    snprintf(widest_is, sizeof(widest_is), "「%s」 in %s", text, YK_EACH_LANG_NAME());
+                }
+            }
     }
     const int lowest = lowest_y(widest);
     const double line = room(YK_NOTICE_Y);
@@ -87,9 +102,53 @@ int main(void) {
             printf(" %d:%.0f", k, w);
         }
         printf("\n");
+        // ... and the points' lines (点数周清): the widest weekday of each, one line, both edges inside.
+        for (int when = YK_CREDITS_BACK_UNKNOWN; when <= YK_CREDITS_BACK_IN_A_WEEK; when++) {
+            char text[128], widest_day[128] = "";
+            double most = 0;
+            for (int day = 0; day < 7; day++) {
+                const double w = text_width(yk_credits_back_words((yk_credits_back_t)when, day, true, en, text, sizeof(text)),
+                                            YK_SIZE_STATUS);
+                CHECK(w + 2 * MARGIN <= line);
+                if (w > most) most = w, snprintf(widest_day, sizeof(widest_day), "%s", text);
+            }
+            printf("          「%s」 %.0f px of %.0f%s\n", widest_day, most, line, most + 2 * MARGIN > line ? "  TOO WIDE" : "");
+        }
     }
     // 两套部署 · 语音单独同意 V3: yaykit.notice.voiceConsent, the table's own words in the four languages.
     YK_EACH_LANG(en) CHECK(yk_notice_text(YK_NOTICE_VOICE_CONSENT, en) && yk_notice_text(YK_NOTICE_VOICE_CONSENT, en)[0]);
+    // 「我的应用」 (0.3.4 第 5 份): the line below a recommended app's name, 22 px at y 100, whole in its room
+    // (yk_more_line_room: the content circle there, 300 px at most), never cut by yk_text_fit: not measured (推荐 ·
+    // 要等一会儿, the longest) and the longest estimates.
+    const double more_room = yk_more_line_room(YK_MORE_STATE_Y, 22 * (1160 + 288) / 1000);
+    YK_EACH_LANG(en) {
+        static const int ETA[] = {0, 50, 75, 540, 600};
+        for (int k = 0; k < (int)(sizeof(ETA) / sizeof(ETA[0])); k++) {
+            char line[96];
+            const double w = text_width(yk_more_recommended_line(ETA[k], en, line, sizeof(line)), 22);
+            CHECK(w <= more_room);
+            if (w > more_room || !ETA[k]) printf("  %-7s 「%s」 %.0f px of %.0f\n", YK_EACH_LANG_NAME(), line, w, more_room);
+        }
+    }
+    // The app ring's three (Yay 0.3.10, yk_apps_note): two lines in the middle, broken in the string table, each whole in
+    // its room as a pressed app's name is (YK_RINGS_WORDS_W at YK_RINGS_NAME_PX), in all four languages; no word cut.
+    static const yk_str_t RING[] = {YK_STR_YAYKIT_APPS_NOTE_CARD, YK_STR_YAYKIT_APPS_NOTE_LIST, YK_STR_YAYKIT_APPS_NOTE_OFFLINE};
+    CHECK(2 * (YK_RINGS_NAME_PX * (1160 + 288) / 1000) <= YK_RINGS_WORDS_H);
+    YK_EACH_LANG(en) {
+        printf("  %-7s ring:", YK_EACH_LANG_NAME());
+        for (int k = 0; k < 3; k++) {
+            const char *text = yk_word_in(en, RING[k]), *nl = strchr(text, '\n');
+            CHECK(nl && nl > text && nl[1] && !strchr(nl + 1, '\n'));
+            if (!nl) continue;
+            char one[64];
+            snprintf(one, sizeof(one), "%.*s", (int)(nl - text), text);
+            const double a = text_width(one, YK_RINGS_NAME_PX), b = text_width(nl + 1, YK_RINGS_NAME_PX);
+            CHECK(a <= YK_RINGS_WORDS_W && b <= YK_RINGS_WORDS_W);
+            CHECK((int)(nl - text) < 64 && strlen(nl + 1) < 64);  // yk_apps.c's words_t
+            printf(" 「%s」%.0f 「%s」%.0f%s", one, a, nl + 1, b, a > YK_RINGS_WORDS_W || b > YK_RINGS_WORDS_W ? " TOO WIDE" : "");
+        }
+        printf(" of %d\n", YK_RINGS_WORDS_W);
+    }
     printf("yk_notice words: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

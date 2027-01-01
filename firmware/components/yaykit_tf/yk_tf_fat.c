@@ -28,6 +28,7 @@ enum {
     H_VERSION = 48,
     H_SHA = 80,
     H_SIGNATURE = 112,
+    H_CAPS = 224,  // Yay 0.3.9 (yk_tf_fat.h YK_TF_CAPS_*): 0 in every header before
     H_CRC = 508,
 };
 
@@ -49,6 +50,7 @@ void yk_tf_pkg_header_encode(const yk_tf_pkg_meta_t *meta, uint8_t out[YK_TF_PKG
     memcpy(out + H_VERSION, meta->version, sizeof(meta->version));
     memcpy(out + H_SHA, meta->sha256, sizeof(meta->sha256));
     memcpy(out + H_SIGNATURE, meta->signature, sizeof(meta->signature));
+    out[H_CAPS] = meta->caps;
     put32(out + H_CRC, yk_tf_crc32(out, H_CRC));
 }
 
@@ -63,6 +65,7 @@ bool yk_tf_pkg_header_decode(const uint8_t in[YK_TF_PKG_HEADER], yk_tf_pkg_meta_
     memcpy(out->version, in + H_VERSION, sizeof(out->version));
     memcpy(out->sha256, in + H_SHA, sizeof(out->sha256));
     memcpy(out->signature, in + H_SIGNATURE, sizeof(out->signature));
+    out->caps = in[H_CAPS];
     return yk_tf_fat_meta_ok(out);
 }
 

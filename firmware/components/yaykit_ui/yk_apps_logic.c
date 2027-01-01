@@ -413,6 +413,7 @@ int yk_apps_pick_ring(const yk_apps_slot_t *installed, int n, const char *const 
     }
     for (int i = 0; cached && i < nc; i++) {
         const yk_catalog_entry_t *e = cat ? yk_catalog_find(cat, cached[i]) : NULL;
+        if (!yk_apps_listed(cat, cached[i])) continue;  // not in the store's 8: not on the ring (kept, not deleted)
         if (!ring_add(out, &count, apps, cached[i], e ? e->name : NULL, false, true)) break;
     }
     for (int i = 0; cat && i < cat->count; i++)
@@ -420,6 +421,8 @@ int yk_apps_pick_ring(const yk_apps_slot_t *installed, int n, const char *const 
     out[count++] = (yk_apps_item_t){.slug = YK_APPS_MORE};
     return count;
 }
+
+bool yk_apps_listed(const yk_catalog_t *list, const char *slug) { return !list || yk_catalog_find(list, slug); }
 
 const yk_catalog_entry_t *yk_catalog_find(const yk_catalog_t *cat, const char *slug) {
     for (int i = 0; cat && slug && i < cat->count && i < YK_CATALOG_MAX; i++)
@@ -462,6 +465,32 @@ void yk_first_char(const char *name, char out[5]) {
     memcpy(out, name, (size_t)len);
     out[len] = 0;
     if (len == 1 && out[0] >= 'a' && out[0] <= 'z') out[0] = (char)(out[0] - 'a' + 'A');
+}
+
+// ---------------------------------------------------------------- a place's icon
+
+yk_apps_icon_from_t yk_apps_icon_source(const char *slug, bool own, bool item_icon, const yk_catalog_entry_t *e,
+                                        yk_apps_catalog_px_t read, void *read_ctx, yk_apps_icon_fallback_t fb,
+                                        void *fb_ctx, yk_apps_icon_px_t *px) {
+    *px = (yk_apps_icon_px_t){0};
+    if (own) return YK_APPS_ICON_OWN;
+    if (item_icon) return YK_APPS_ICON_ITEM;
+    if (e && e->icon_format != YK_ICON_NONE && read) {
+        const uint8_t *p = read(e, read_ctx);
+        if (p) {
+            *px = (yk_apps_icon_px_t){.format = e->icon_format, .px = p, .color = e->icon_color};
+            return YK_APPS_ICON_CATALOG;
+        }
+    }
+    if (fb && slug && slug[0]) {
+        uint32_t color = YK_INK;
+        const uint8_t *p = fb(slug, &color, fb_ctx);
+        if (p) {
+            *px = (yk_apps_icon_px_t){.format = YK_ICON_A8, .px = p, .color = color};
+            return YK_APPS_ICON_FALLBACK;
+        }
+    }
+    return YK_APPS_ICON_FIRST;
 }
 
 // ---------------------------------------------------------------- the catalog's bytes
@@ -512,6 +541,16 @@ enum { E_SLUG = 0, E_NAME = 32, E_VERSION = 80, E_SIZE = 96, E_FORMAT = 100, E_C
 // Header (64 bytes): magic 0, version 4, count 6, seq 8, table length 12, table CRC 16, written_ms 20, lang 28..35,
 // reserved 36..59, header CRC 60 (of bytes 0..59).
 enum { H_MAGIC = 0, H_VERSION = 4, H_COUNT = 6, H_SEQ = 8, H_LEN = 12, H_CRC = 16, H_WRITTEN = 20, H_LANG = 28, H_SELF = 60 };
+
+size_t yk_catalog_bytes(const yk_catalog_t *cat) {
+    if (!cat || cat->count < 0 || cat->count > YK_CATALOG_MAX) return 0;
+    size_t at = YK_CATALOG_TABLE_AT + (size_t)cat->count * YK_CATALOG_ENTRY;
+    for (int i = 0; i < cat->count; i++) {  // as yk_catalog_encode lays them
+        const size_t bytes = yk_catalog_icon_bytes(cat->app[i].icon_format);
+        if (bytes) at = ((at + 3) & ~(size_t)3) + bytes;
+    }
+    return at > YK_CATALOG_REGION ? 0 : at;
+}
 
 size_t yk_catalog_encode(const yk_catalog_t *cat, const uint8_t *const icons[], uint8_t *out, size_t size) {
     if (!cat || cat->count < 0 || cat->count > YK_CATALOG_MAX || size < YK_CATALOG_TABLE_AT) return 0;
@@ -617,6 +656,15 @@ void yk_icon_rgb565a8(uint8_t format, const uint8_t *src, uint32_t color, uint8_
         dst[2 * i] = (uint8_t)v, dst[2 * i + 1] = (uint8_t)(v >> 8);  // LVGL's RGB565: little-endian
         alpha[i] = (uint8_t)(a * opa / 255);
     }
+}
+
+void yk_icon_dim(uint8_t *rgb565a8, uint8_t opa) {
+    const int n = YK_CATALOG_ICON * YK_CATALOG_ICON;
+    for (int i = 0; i < n; i++) rgb565a8[2 * n + i] = (uint8_t)(rgb565a8[2 * n + i] * opa / 255);
+}
+
+int yk_apps_spin(uint32_t now_ms) {
+    return (int)(now_ms / YK_APPS_SPIN_MS % (360 / YK_APPS_SPIN_STEP)) * YK_APPS_SPIN_STEP;
 }
 
 // ---------------------------------------------------------------- the hint arrow

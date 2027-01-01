@@ -80,7 +80,14 @@ extern "C" {
  *  kit check refuse an extension whose app.json says 7 or more built without it, or one built with it saying less (the
  *  mainland's store lists an extension from apiLevel 7 only: deployments.ts catalogFloor). Built against 6 or less, an
  *  app keeps what it had on a device overseas; on a mainland device it reads no binding (「先在 Tikpal App 里添加」)
- *  and clears none (the step 4 plan 4). Yay reads no apiLevel. */
+ *  and clears none (the step 4 plan 4). Yay reads no apiLevel.
+ *  Kit 1.17 (Yay 0.3.5; 熄屏全系统统一, docs/delivery/2026-12-08-熄屏统一和深睡间隔.md 2) adds at 7, additions only: from
+ *  yk_app_ready() the framework darkens an extension's screen after the shared screen-off time with nobody using it
+ *  (yk_app_screen_off_s(): touches, the side key, yk_app_input()), as Yay does, and with Yay's idle rules on
+ *  (yk_pref/idle_rules) goes back to Yay after 30 minutes dark and unused on the battery, Yay then starting dark and its
+ *  doze counting from that idle. The app says what it is about with yk_app_config_t.own_screen,
+ *  yk_app_keep_screen_on(), yk_app_keep_awake(), yk_app_screen_off() / _on() and yk_app_on_screen(). The behaviour is in
+ *  the extension's own image: one not rebuilt keeps its own ways, and Yay tells nothing apart (no minYay). */
 #define YK_API_LEVEL 7
 
 #define YK_APP_HOME_SLUG "yay"
@@ -117,6 +124,12 @@ typedef struct {
     bool loose_taps;      // kit 1.11 (Yay 0.1.20, F-1018): LVGL's own CLICKED for the app's objects, any release as
                           // before. Without it an extension's objects get CLICKED only for a tap (yk_ui_taps_strict:
                           // down and up on the object, within 10 px, under 1.5 s), as Yay's pages since 0.1.18
+    bool own_screen;      // kit 1.17 (Yay 0.3.5, 熄屏全系统统一 2): the app darkens and lights its screen itself; the
+                          // framework never does (but for yk_app_screen_off() / _on() asked), gives it every press and
+                          // touch, and still counts the idle and goes back to Yay by the time alone. Off (the default):
+                          // the framework darkens it (yk_app_screen_off_s()), and the side key's first press on a dark
+                          // screen only lights it (a dark panel reads no touch, as in Yay: only a touch while it still
+                          // fades out lights it again). An app that compares the idle itself sets it or drops its own code
 } yk_app_config_t;
 
 /** Call first, right after nvs_flash_init() and before the board, so a crash anywhere in start-up counts.
@@ -286,8 +299,36 @@ void yk_app_locale(char *out, size_t size);
  *  next look at the battery. NVS: from a task whose stack is in internal RAM. */
 void yk_app_settings_reload(void);
 /** The app is doing something the screen must stay on for (a breathing session, a round, a recording): while on,
- *  yk_app_screen_off_s() says 0. Off again when it is done. */
+ *  yk_app_screen_off_s() says 0. Off again when it is done. In an extension (kit 1.17) it is a use all the while it is
+ *  on: the screen-off time and the 30 minutes before going back to Yay count from when it went off. */
 void yk_app_keep_screen_on(bool on);
+/** 熄屏全系统统一 2 (kit 1.17, Yay 0.3.5): what an extension tells the framework, which darkens its screen and takes it
+ *  back to Yay when nobody uses it (yk_app_config_t.own_screen; YK_API_LEVEL's 7). Each of these only notes what is
+ *  asked, from any task, with the board lock or without it: the framework's LVGL timer does it within 100 ms. Asked
+ *  before yk_app_ready(), it is done at the timer's first look after it. Nothing in Yay or the recovery.
+ *  - yk_app_keep_screen_on() (above): never dark, never back to Yay, while on (a night light lit, a breath going on).
+ *  - yk_app_keep_awake(): at work with the screen dark (a sound playing, a countdown, a recording, a transfer): dark as
+ *    ever (it is no use), but never back to Yay while on, and the 30 minutes count from when it went off. Off again when
+ *    it is done. The microphones open through yaykit_audio count as it by themselves (open, they record: a long
+ *    recording needs nothing more). A voice or sounds playing through yaykit_speak: never back to Yay while it sounds,
+ *    and a stretch of it (gaps under 2 s are one stretch) of 5 seconds or more puts the 30 minutes after its end (a
+ *    chime or a reminder's beep puts off nothing); but with nothing else keeping it, back to Yay 2 hours after the last
+ *    real use at the latest, sounding or not. An app that plays on for good in the dark (a radio, sleep sounds) calls
+ *    yk_app_keep_awake(true) itself, which has no such end.
+ *  - yk_app_screen_off(): dark now, as the framework darkens it (the template's short press on its home, a breath done,
+ *    a night light turned off); the side key's first press after it lights it, the app does not get it (the dark panel
+ *    reads no touch). With own_screen the app gets that press and lights the screen itself. Instead of
+ *    board_display_sleep().
+ *  - yk_app_screen_on(): lit now, and a use (a countdown's end, something to look at). Instead of board_display_wake().
+ *  - yk_app_on_screen(): told as the framework darkens it (`lit` false, as its fade begins) and once it is lit again
+ *    (`lit` true, after the fade up, at the brightness it had before it went dark: a brightness set in the callback
+ *    stays). Stop an animation, slow the frames. Called in the LVGL task with the board lock held: no waiting, no
+ *    network, no flash. NULL removes it. */
+void yk_app_keep_awake(bool on);
+void yk_app_screen_off(void);
+void yk_app_screen_on(void);
+typedef void (*yk_app_screen_fn)(bool lit, void *ctx);
+void yk_app_on_screen(yk_app_screen_fn fn, void *ctx);
 /** An extension's battery is low this discharge (YK_POWER_LOW reached on battery; caps on). Always false in Yay, which
  *  has its own battery service (yay_power.h). */
 bool yk_app_battery_low(void);

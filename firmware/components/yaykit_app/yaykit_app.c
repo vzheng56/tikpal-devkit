@@ -219,6 +219,7 @@ static void banner_tick(void *arg) {
 }
 
 void yk_app_input(void) {
+    yk_app_idle_input();  // a use: the framework's screen and its way back to Yay count from it (yk_app_idle.c)
     s_quiet = true;
     if (s_banner_timer) esp_timer_stop(s_banner_timer);  // ESP_ERR_INVALID_STATE when stopped already: nothing to do
 }
@@ -367,6 +368,7 @@ esp_err_t yk_app_ready(void) {
     }
     yk_app_power_ready();  // an extension: the battery watched from now on (yk_app_power.h)
     yk_app_ring_ready();   // ... and the system pull-down's top edge made (yk_app_sheet.c)
+    yk_app_idle_ready();   // ... and its screen darkened, and back to Yay, when nobody uses it (yk_app_idle.c)
     return err;
 }
 
@@ -442,8 +444,11 @@ static struct {
     void *ctx;
     uint32_t budget_ms;  // YK_APP_LEAVE_MS, or what yk_app_on_leave_ms asked for
     SemaphoreHandle_t done;
-    bool left;  // it ran (or was cut): only once
+    bool left;      // it ran (or was cut): once per way out; left() lets it run again when that way out failed
+    bool running;   // its task is still at it (cut by the budget, it goes on behind)
+    bool again;     // left() came while it still ran: `left` goes once it is over, and its late `done` with it
 } s_leave;
+static portMUX_TYPE s_leave_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void yk_app_on_leave_ms(yk_app_leave_fn fn, void *ctx, uint32_t budget_ms) {
     if (s_leave.left) return;  // a wrap-up still running reads these
@@ -459,7 +464,14 @@ void yk_app_on_leave(yk_app_leave_fn fn, void *ctx) { yk_app_on_leave_ms(fn, ctx
 static void leave_task(void *arg) {
     (void)arg;
     s_leave.fn(s_leave.ctx);
-    xSemaphoreGive(s_leave.done);
+    // `done` first, then the state: a next way out on the other core may begin only once `left` goes, and by then this
+    // `done` is there for its run_leave to take away before it waits (BOSS-2 12-09 ⑤), never to wake it.
+    xSemaphoreGive(s_leave.done);  // late when it was cut: the next run_leave takes it away before it waits
+    taskENTER_CRITICAL(&s_leave_mux);
+    s_leave.running = false;
+    if (s_leave.again) s_leave.left = false;  // the way out failed while this ran: the next one runs the wrap-up again
+    s_leave.again = false;
+    taskEXIT_CRITICAL(&s_leave_mux);
     vTaskDelete(NULL);
 }
 
@@ -474,19 +486,28 @@ static void run_leave(const char *to) {
     if (yk_haptic_stop) yk_haptic_stop();
     if (!s_leave.fn || s_leave.left || (!s_leave.done && !(s_leave.done = xSemaphoreCreateBinary()))) return;
     s_leave.left = true;
+    s_leave.running = true;
+    xSemaphoreTake(s_leave.done, 0);  // a `done` the last wrap-up gave after its budget was out: not this one's
     const int64_t t0 = esp_timer_get_time();
     // Its own task (internal stack: it may write NVS), so a wrap-up that takes too long is simply left behind.
     // 6 KB: the app's own code (a result with its summary, a record, its logs); a stack overflow here writes into
     // the heap next to it and shows later as a crash in malloc (Party Play's app.exit, 10-21, was the 3 KB caller's).
-    const bool ran = xTaskCreate(leave_task, "yk_leave_cb", 6144, NULL, 5, NULL) == pdPASS &&
-                     xSemaphoreTake(s_leave.done, pdMS_TO_TICKS(s_leave.budget_ms)) == pdTRUE;
+    const bool made = xTaskCreate(leave_task, "yk_leave_cb", 6144, NULL, 5, NULL) == pdPASS;
+    if (!made) s_leave.running = false;
+    const bool ran = made && xSemaphoreTake(s_leave.done, pdMS_TO_TICKS(s_leave.budget_ms)) == pdTRUE;
     printf("YAY_APP leave to=%s ms=%lld%s\n", to, (long long)((esp_timer_get_time() - t0) / 1000),
            ran ? "" : " cut=1");
 }
 
 void yk_app_run_leave(const char *to) { run_leave(to); }
 
-bool yk_app_leaving(void) { return s_leave.left; }
+bool yk_app_leaving(void) {
+    // A way out that failed while its wrap-up still ran is no leaving: the screen and the battery's sleep go on (⑤).
+    taskENTER_CRITICAL(&s_leave_mux);
+    const bool leaving = s_leave.left && !s_leave.again;
+    taskEXIT_CRITICAL(&s_leave_mux);
+    return leaving;
+}
 
 // ---------------------------------------------------------------- the record outbox
 
@@ -611,6 +632,15 @@ static void flush_log(void) {
 static esp_err_t left(esp_err_t err) {
     leave_guard(false);
     ESP_LOGE(TAG, "could not leave: %s", esp_err_to_name(err));
+    // Still here: the app goes on as before, so its wrap-up may run again at the next way out, and the framework's
+    // screen and its way back to Yay go on too (yk_app_leaving() is false again; BOSS-2 12-09 ③④). A wrap-up cut by
+    // its budget may still run: never two at once, so `left` goes only once it is over (leave_task); the late `done` it
+    // gives then is taken away by the next run_leave before it waits.
+    taskENTER_CRITICAL(&s_leave_mux);
+    if (s_leave.running) s_leave.again = true;
+    else s_leave.left = false;
+    taskEXIT_CRITICAL(&s_leave_mux);
+    yk_app_idle_leave_failed();
     return err;
 }
 
@@ -770,6 +800,8 @@ bool yk_app_is_extension(void) { return s_started && !s_cfg.is_home && running_s
 
 bool yk_app_loose_taps(void) { return s_cfg.loose_taps; }
 
+bool yk_app_own_screen(void) { return s_cfg.own_screen; }
+
 bool yk_app_should_forward(void) {
     uint8_t flag = 0;
     const bool asked = sys_get_u8("recovery", &flag) && flag;
@@ -815,6 +847,15 @@ esp_err_t yk_app_command(const char *name, const cJSON *args, cJSON *reply, cons
     return ESP_ERR_NOT_SUPPORTED;
 }
 
+int yk_rs_keep(uint32_t wait_ms) __attribute__((weak));  // yaykit_recstore's, when the firmware has it
+
+/** `app recovery`, `app exit`: the device restarts, and recordings only in memory would go with it: to the card first, as
+ *  for every other way out (0.3.10, #4154 审核). Whoever types it is told what could not. */
+static void keep_recordings(void) {
+    const int left = yk_rs_keep ? yk_rs_keep(2500) : 0;
+    if (left) printf("YAY_APP restarts: recordings in_memory=%d lost\n", left);
+}
+
 static int app_cmd(int argc, char **argv) {
     yk_app_input();
     const char *sub = argc > 1 ? argv[1] : "status";
@@ -824,9 +865,13 @@ static int app_cmd(int argc, char **argv) {
             printf("YAY_APP already home\n");
             return 1;
         }
+        keep_recordings();
         return yk_return_home() == ESP_OK ? 0 : 1;
     }
-    if (!strcmp(sub, "recovery")) return yk_app_recovery() == ESP_OK ? 0 : 1;
+    if (!strcmp(sub, "recovery")) {
+        keep_recordings();
+        return yk_app_recovery() == ESP_OK ? 0 : 1;
+    }
     if (!strcmp(sub, "mem")) {
         // min_since_ready: the 40,000 bytes line (yk_mem.h); min_ever: the figure before 10-24, kept to compare.
         printf("YAY_APP mem internal=%u min_since_ready=%u min_ever=%u largest=%u psram=%u ready=%d\n",
@@ -952,6 +997,8 @@ static int yay_cmd(int argc, char **argv) {
     if (!strcmp(sub, "record") && argc > 2) return yk_app_record(argv[2], argc > 3 ? argv[3] : NULL) == ESP_OK ? 0 : 1;
     // An extension's battery guard (yk_app_power.h); Yay registers its own `yay power` (below).
     if (!strcmp(sub, "power") && yk_app_is_extension()) return yk_app_power_dev(argc - 1, argv + 1);
+    // An extension's screen and its way back to Yay (yk_app_idle.c): its state, dark / lit now, home now.
+    if (!strcmp(sub, "idle") && yk_app_is_extension()) return yk_app_idle_dev(argc - 1, argv + 1);
     // An extension's system pull-down (yk_app_sheet.c): its state, open / close it, the edge's numbers.
     if (!strcmp(sub, "sheet") && yk_app_is_extension()) {
         if (board_lock(500) != ESP_OK) return 1;
@@ -964,7 +1011,8 @@ static int yay_cmd(int argc, char **argv) {
     printf("yay tap | double | hold <ms> | say <s> [text] | records [drop <seq>] | noup [ms] | ring <slug>|yay|paper"
            " | finger <x0> <y0> [<x1> <y1> [ms]] | launch <slug> [json] | crash [boots] | record <kind> [json]");
     if (yk_app_is_extension())
-        printf(" | power [<pct> [usb]|off|next <pct> [usb]|look <s>|sleep] | sheet [open|close|edge <px>|pull <px>]");
+        printf(" | power [<pct> [usb]|off|next <pct> [usb]|look <s>|sleep] | sheet [open|close|edge <px>|pull <px>]"
+               " | idle [off|on|home [s]]");
     // Then what was registered, in that order.
     yk_app_dev_help(stdout);
 #else

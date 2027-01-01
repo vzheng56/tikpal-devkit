@@ -410,6 +410,24 @@ esp_err_t yk_account_release(const char **code) {
     return ESP_FAIL;
 }
 
+/** yaykit_recstore's (Yay 0.1.20 开发文档 4.1 换主人时清): Yay's recordings that wait on the device are dropped when the
+ *  device leaves its owner or gets a new one. Linked weakly: a firmware without the component has nothing to drop. */
+void yk_rs_owner_changed(void) __attribute__((weak));
+
+static void owner_changed(void) {
+    yk_voice_consent_forget();  // 语音同意: the owner before's answer is not this one's (the next hello.ok says it)
+    if (yk_rs_owner_changed) yk_rs_owner_changed();
+}
+
+/** A new binding (B-056, #2883 7587132557): what was the owner before's goes first, then the binding is stored. A power
+ *  cut between the two leaves them gone and the binding not stored yet (at worst gone a little early); never the new
+ *  binding stored with the one before's voice answer and the recordings still there, to go up under the new owner.
+ *  yk_rs_owner_changed marks its forget in NVS before it returns: a restart finishes it. */
+static void bind_new_owner(void) {
+    owner_changed();
+    save_binding(true);
+}
+
 /** Activates with `claim`. Returns NULL or the failure code. */
 static const char *activate_now(const char *claim_text) {
     if (!ensure_key()) return "NETWORK";
@@ -445,7 +463,7 @@ static const char *activate_now(const char *claim_text) {
 #endif
     if (err != ESP_OK) {
         if (err == ESP_ERR_NO_MEM || !bound_anyway()) return "NETWORK";
-        save_binding(true);  // the owner's name and language come with the next hello or /me
+        bind_new_owner();  // the owner's name and language come with the next hello or /me
         return NULL;
     }
     const char *code = NULL;
@@ -454,7 +472,7 @@ static const char *activate_now(const char *claim_text) {
         keep_token(reply);
         keep_owner(cJSON_GetObjectItemCaseSensitive(reply, "owner"));
         cJSON_Delete(reply);
-        save_binding(true);
+        bind_new_owner();
     } else {
         code = yk_http_error_code(&res);
         char answered[40];
@@ -469,20 +487,11 @@ static const char *activate_now(const char *claim_text) {
         ESP_LOGW(TAG, "activation refused: HTTP %d %s (account.error %s)", res.status, answered, code);
         if (res.status >= 500 && bound_anyway()) {
             code = NULL;
-            save_binding(true);  // the owner's name and language come with the next hello or /me
+            bind_new_owner();  // the owner's name and language come with the next hello or /me
         }
     }
     yk_http_free(&res);
     return code;
-}
-
-/** yaykit_recstore's (Yay 0.1.20 开发文档 4.1 换主人时清): Yay's recordings that wait on the device are dropped when the
- *  device leaves its owner or gets a new one. Linked weakly: a firmware without the component has nothing to drop. */
-void yk_rs_owner_changed(void) __attribute__((weak));
-
-static void owner_changed(void) {
-    yk_voice_consent_forget();  // 语音同意: the owner before's answer is not this one's (the next hello.ok says it)
-    if (yk_rs_owner_changed) yk_rs_owner_changed();
 }
 
 #if CONFIG_YK_REGIONS
@@ -517,7 +526,8 @@ static void activate_task(void *arg) {
     // key changes). What the unpaired mode kept was the binding before's, and forget() never saw it go when the claim
     // came without the cloud's DEVICE_NOT_ACTIVATED first (the device removed in the app while it was off).
     if (!code) yk_link_keys_forget();
-    if (!code) owner_changed();  // a new binding: nothing of the one before goes up under it
+    // A new binding: nothing of the one before goes up under it. Done in activate_now, before the binding is stored
+    // (bind_new_owner, B-056).
     set_state(code ? YK_ACCOUNT_FAILED : YK_ACCOUNT_BOUND, code);
     vTaskDelete(NULL);
 }
@@ -537,6 +547,7 @@ static void activate_after_link(void *arg) {
     }
     vTaskDelete(NULL);
 }
+
 
 /** Starts activation with a claim. */
 static esp_err_t start_activation(const char *claim_text, const char **code) {
@@ -584,8 +595,7 @@ static esp_err_t start_activation(const char *claim_text, const char **code) {
 bool yk_account_recover(void) {
     if (state != YK_ACCOUNT_UNBOUND || !have_key || release_wanted) return false;
     if (yk_http_prepare(NULL) != ESP_OK || !bound_anyway()) return false;
-    save_binding(true);  // the owner's name and language come with the next hello or /me
-    owner_changed();     // bound by an activation whose answer was lost: a new binding all the same
+    bind_new_owner();  // bound by an activation whose answer was lost: a new binding all the same (B-056: cleared first)
     set_state(YK_ACCOUNT_BOUND, NULL);
     return true;
 }

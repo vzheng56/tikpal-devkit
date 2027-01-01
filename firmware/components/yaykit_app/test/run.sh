@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 cc -std=c11 -Wall -Wextra -Werror -O1 -I../include -I../../yaykit_key/include -I../../yaykit_key -o "$OUT/test_app" \
-  test_app.c ../yk_app_logic.c ../yk_recovery_logic.c ../yk_app_power_logic.c ../../yaykit_key/yk_key_sm.c
+  test_app.c ../yk_app_logic.c ../yk_recovery_logic.c ../yk_app_power_logic.c ../yk_app_idle_logic.c ../../yaykit_key/yk_key_sm.c
 "$OUT/test_app"
 # Development builds' `yay <name>` commands (yk_app_dev.c itself, on stub_dev/: a development build's sdkconfig, PSRAM
 # that can run out, the log).

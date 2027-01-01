@@ -192,6 +192,81 @@ static void drop(esp_http_client_handle_t client) {
     esp_http_client_cleanup(client);
 }
 
+// ---- One that can be told to stop (Yay 0.3.10) ----
+
+#define STOP_LOOK_MS 250   // while the answer is awaited
+#define STOP_PIECE 4096    // of the answer, between two looks
+
+/** Something to read on `client`'s socket, the answer on its way: ESP_ERR_INVALID_STATE once `go_on` says no, ESP_FAIL when
+ *  nothing came in `timeout_ms`. */
+static __attribute__((noinline)) esp_err_t answer_comes(esp_http_client_handle_t client, int timeout_ms, bool (*go_on)(void)) {
+    const int fd = esp_http_client_get_socket(client);
+    const int64_t t0 = ms_now();
+    while (go_on()) {
+        if (fd < 0) return ESP_OK;  // no socket to look at: read as ever
+        if (ms_now() - t0 >= timeout_ms) return ESP_FAIL;
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(fd, &readable);
+        struct timeval tv = {.tv_sec = 0, .tv_usec = STOP_LOOK_MS * 1000};
+        const int n = select(fd + 1, &readable, NULL, NULL, &tv);
+        if (n) return n > 0 ? ESP_OK : ESP_FAIL;
+    }
+    return ESP_ERR_INVALID_STATE;
+}
+
+/** http_read_body in pieces, `go_on` asked before each. */
+static __attribute__((noinline)) esp_err_t read_body_while(esp_http_client_handle_t client, yk_http_response_t *out,
+                                                           size_t max, bool (*go_on)(void)) {
+    char *buf = heap_caps_malloc(max + 1, MALLOC_CAP_SPIRAM);
+    if (!buf) return ESP_OK;  // as http_read_body: the status without its body
+    size_t len = 0;
+    int n = 1;
+    while (len < max && n > 0) {
+        if (!go_on()) {
+            free(buf);
+            return ESP_ERR_INVALID_STATE;
+        }
+        n = esp_http_client_read(client, buf + len, (int)(max - len > STOP_PIECE ? STOP_PIECE : max - len));
+        if (n > 0) len += (size_t)n;
+    }
+    buf[len] = 0;
+    out->body = buf;
+    out->len = len;
+    return ESP_OK;
+}
+
+esp_err_t yk_http_send_while(esp_http_client_method_t method, const char *path, const char *bearer,
+                             const char *content_type, const uint8_t *body, size_t body_len, int timeout_ms,
+                             size_t body_max, bool (*go_on)(void), yk_http_response_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (!body_max) body_max = YK_HTTP_BODY_MAX;
+    if (!go_on()) return ESP_ERR_INVALID_STATE;  // told already: no connection for nothing
+    esp_http_client_handle_t client = yk_http_client(path, method, bearer, content_type, timeout_ms);
+    if (!client) return ESP_ERR_NO_MEM;
+    const int64_t t0 = ms_now();
+    esp_err_t err = esp_http_client_open(client, (int)body_len) == ESP_OK ? ESP_OK : ESP_FAIL;
+    if (err == ESP_OK && !go_on()) err = ESP_ERR_INVALID_STATE;  // before its body: the service has none of it
+    for (size_t sent = 0; err == ESP_OK && sent < body_len;) {
+        const int n = esp_http_client_write(client, (const char *)body + sent, (int)(body_len - sent));
+        if (n <= 0) err = ESP_FAIL;
+        else sent += (size_t)n;
+    }
+    if (err == ESP_OK) err = answer_comes(client, timeout_ms, go_on);
+    if (err == ESP_OK && esp_http_client_fetch_headers(client) < 0) err = ESP_FAIL;
+    if (err == ESP_OK) {
+        out->status = esp_http_client_get_status_code(client);
+        err = read_body_while(client, out, body_max, go_on);
+    }
+    drop(client);
+    if (err == ESP_OK) return ESP_OK;
+    out->status = 0;
+    const int kind = yk_http_path_kind_len(path);
+    if (err == ESP_ERR_INVALID_STATE) printf("YK_HTTP stopped path=%.*s ms=%lld\n", kind, path, (long long)(ms_now() - t0));
+    else ESP_LOGW(TAG, "%.*s failed", kind, path);
+    return err;
+}
+
 void yk_http_kept_drop(yk_http_kept_t *kept) {
     esp_http_client_handle_t client = __atomic_exchange_n(&kept->client, NULL, __ATOMIC_ACQ_REL);
     if (client) drop(client);
@@ -287,6 +362,141 @@ esp_err_t yk_http_send_kept(yk_http_kept_t *kept, esp_http_client_method_t metho
         yk_http_free(out);
     }
     return ESP_FAIL;
+}
+
+// ---- Several small public files on one connection (yk_cloud_get_on) ----
+
+#define LINE_QUIET_MS 10000  // a connection kept that says nothing so long is taken for dead (the new one has all its time)
+
+void yk_cloud_line_end(yk_cloud_line_t *line) {
+    if (line->client) drop(line->client);
+    line->client = NULL;
+}
+
+/** One file on `client`, opened or still open. *whole: the answer read to its end. The codes are yk_cloud_get's, and
+ *  STOPPED (ESP_ERR_INVALID_STATE): `go_on` said no, as the handshake ended or before the next 4 KB. */
+static esp_err_t get_file(esp_http_client_handle_t client, uint8_t *buf, size_t size, size_t *len, bool *whole,
+                          bool (*go_on)(void *ctx), void *ctx, const char **code) {
+    *len = 0;
+    *whole = false;
+    const bool open = esp_http_client_open(client, 0) == ESP_OK;
+    if (open && go_on && !go_on(ctx)) {
+        *code = "STOPPED";
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!open || esp_http_client_fetch_headers(client) < 0) {
+        *code = "NETWORK";
+        return ESP_FAIL;
+    }
+    if (esp_http_client_get_status_code(client) != 200) {
+        *code = "SERVER";
+        return ESP_FAIL;
+    }
+    int n = 1;
+    while (*len < size && n > 0) {
+        if (go_on && !go_on(ctx)) {
+            *code = "STOPPED";
+            return ESP_ERR_INVALID_STATE;
+        }
+        const size_t left = size - *len, step = go_on && left > STOP_PIECE ? STOP_PIECE : left;
+        if ((n = esp_http_client_read(client, (char *)buf + *len, (int)step)) > 0) *len += (size_t)n;
+    }
+    char more;
+    if (n < 0) {
+        *code = "NETWORK";
+        return ESP_FAIL;
+    }
+    if (*len == size && esp_http_client_read(client, &more, 1) > 0) {
+        *code = "TOO_BIG";
+        return ESP_ERR_INVALID_SIZE;
+    }
+    *whole = esp_http_client_is_complete_data_received(client);
+    return ESP_OK;
+}
+
+/** The line's connection for a file of `origin` (`n` characters of it), or NULL and nothing left open. */
+static esp_http_client_handle_t line_take(yk_cloud_line_t *line, const char *origin, size_t n) {
+    yk_http_kept_t kept = {.client = line->client, .since_ms = line->since_ms};
+    line->client = NULL;
+    if (!kept.client) return NULL;
+    if (yk_wifi_state() == YK_WIFI_CONNECTED && n < sizeof(line->origin) && !strncmp(line->origin, origin, n) && !line->origin[n])
+        return take(&kept);
+    yk_http_kept_drop(&kept);
+    return NULL;
+}
+
+esp_err_t yk_cloud_get_on(yk_cloud_line_t *line, const char *url, uint8_t *buf, size_t size, size_t *len, int timeout_ms,
+                          bool (*go_on)(void *ctx), void *ctx, const char **code) {
+    *len = 0;
+    if (!url || strncmp(url, "https://", 8) || !buf) {
+        *code = "BAD_URL";
+        return ESP_ERR_INVALID_ARG;
+    }
+    const size_t origin = 8 + strcspn(url + 8, "/?#");
+    esp_http_client_handle_t client = line_take(line, url, origin);
+    esp_err_t err;
+    bool whole;
+    if (client) {
+        whole = false;
+        *code = "NETWORK";
+        esp_http_client_set_timeout_ms(client, timeout_ms < LINE_QUIET_MS ? timeout_ms : LINE_QUIET_MS);
+        err = esp_http_client_set_url(client, url) == ESP_OK
+                  ? get_file(client, buf, size, len, &whole, go_on, ctx, code) : ESP_FAIL;
+        if (err == ESP_ERR_INVALID_STATE) {  // told to stop: closed, no new one for it
+            drop(client);
+            return err;
+        }
+        // The file's answer, not the connection's (408: its time ran out): the same on a new one, not asked again
+        const int status = err == ESP_OK || !strcmp(*code, "NETWORK") ? 0 : esp_http_client_get_status_code(client);
+        if (!strcmp(*code, "TOO_BIG") || (status >= 400 && status < 500 && status != 408)) {
+            ESP_LOGW(TAG, "get failed: HTTP %d %s", status, *code);
+            drop(client);
+            return err;
+        }
+        if (err != ESP_OK || !whole) {  // closed by the server meanwhile, or worse: as if there had been none
+            ESP_LOGW(TAG, "get: the connection kept was closed, on a new one");
+            drop(client);
+            client = NULL;
+            *len = 0;
+        }
+    }
+    if (!client) {
+        if (go_on && !go_on(ctx)) {  // told already: no connection for nothing
+            *code = "STOPPED";
+            return ESP_ERR_INVALID_STATE;
+        }
+        if (yk_http_prepare(code) != ESP_OK) return ESP_FAIL;
+        const esp_http_client_config_t cfg = {
+            .url = url,
+            .method = HTTP_METHOD_GET,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .timeout_ms = timeout_ms,
+            .buffer_size = YK_HTTP_BUFFER(2048),
+            .buffer_size_tx = YK_HTTP_BUFFER(1024),
+            .keep_alive_enable = false,  // (TCP's own probes: the connection is kept open all the same)
+            .event_handler = yk_http_on_event,
+        };
+        if (!(client = esp_http_client_init(&cfg))) {
+            *code = "NO_MEM";
+            return ESP_ERR_NO_MEM;
+        }
+        line->opened++;
+        err = get_file(client, buf, size, len, &whole, go_on, ctx, code);
+        if (err != ESP_OK) ESP_LOGW(TAG, "get failed: HTTP %d %s", esp_http_client_get_status_code(client), *code);
+    }
+    line->files += err == ESP_OK;
+#if CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
+    // Left open as yk_http_kept_warm's is: read to its end, no Connection: close, and TLS's buffers in PSRAM.
+    if (err == ESP_OK && whole && origin < sizeof(line->origin) && esp_http_client_is_persistent_connection(client)) {
+        memcpy(line->origin, url, origin);
+        line->origin[origin] = 0;
+        line->since_ms = ms_now();
+        line->client = client;
+        return ESP_OK;
+    }
+#endif
+    drop(client);
+    return err;
 }
 
 void yk_http_free(yk_http_response_t *response) {

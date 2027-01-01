@@ -88,6 +88,40 @@ static void test_rtc_regs(void) {
     CHECK(!rtc_regs_to_unix(r, &t));
 }
 
+static void test_rtc_ctl(void) {
+    // #2883 7469572738: a chip found counting 12-hour time (Control_1 0x02). Saving writes 24-hour time and clears 12_24
+    // in both writes; every other bit stays as read (CAP_SEL is bit 0, CIE bit 2, EXT_TEST bit 7).
+    CHECK(RTC_12_24 == 0x02 && RTC_STOP == 0x20);
+    CHECK(rtc_ctl_halted(0x00) == 0x20 && rtc_ctl_running(0x00) == 0x00);
+    CHECK(rtc_ctl_halted(0x02) == 0x20 && rtc_ctl_running(0x02) == 0x00);
+    CHECK(rtc_ctl_halted(0x22) == 0x20 && rtc_ctl_running(0x22) == 0x00);  // halted and 12-hour, as a save cut short leaves it
+    CHECK(rtc_ctl_halted(0x03) == 0x21 && rtc_ctl_running(0x03) == 0x01);  // CAP_SEL kept
+    CHECK(rtc_ctl_halted(0x85) == 0xA5 && rtc_ctl_running(0x85) == 0x85);  // EXT_TEST, CIE, CAP_SEL kept
+    for (int c = 0; c < 256; c++) {
+        const uint8_t ctl = (uint8_t)c, h = rtc_ctl_halted(ctl), run = rtc_ctl_running(ctl);
+        CHECK(!(h & RTC_12_24) && !(run & RTC_12_24) && (h & RTC_STOP) && !(run & RTC_STOP));
+        CHECK((h & (uint8_t)~(RTC_STOP | RTC_12_24)) == (ctl & (uint8_t)~(RTC_STOP | RTC_12_24)));
+        CHECK(run == (h & (uint8_t)~RTC_STOP));
+        // Trusted only with both clear; what a save leaves running is always trusted.
+        CHECK(rtc_ctl_trusted(ctl) == !(ctl & (RTC_STOP | RTC_12_24)));
+        CHECK(rtc_ctl_trusted(run));
+    }
+    CHECK(!rtc_ctl_trusted(0x02) && !rtc_ctl_trusted(0x20) && !rtc_ctl_trusted(0x22) && rtc_ctl_trusted(0x01));
+    // Why 12-hour time must not be read as ours: going on from PM 11:59:59 (0x31) the chip shows AM 12 (0x12) and then
+    // 0x01..0x11, PM 12 (0x32), 0x21..0x23; read as 24-hour hours, 0x12, 0x01-0x11 and 0x21-0x23 all pass. Only the
+    // control register tells them apart.
+    uint8_t r[RTC_TIME_REGS];
+    int64_t t = 0;
+    rtc_regs_from_unix(1796428800, r);  // 2026-12-05 00:00:00 UTC
+    const uint8_t pm_hours[] = {0x21, 0x22, 0x23}, am_hours[] = {0x12, 0x01, 0x11};
+    for (int k = 0; k < 3; k++) {
+        r[2] = pm_hours[k];
+        CHECK(rtc_regs_to_unix(r, &t));
+        r[2] = am_hours[k];
+        CHECK(rtc_regs_to_unix(r, &t));
+    }
+}
+
 static void test_battery(void) {
     // The factory firmware's own log: raw 3344 is 4012.8 mV (0x14 = 0x10, 0x15 = 0x0D; high nibble of 0x15 ignored).
     CHECK(yk_board_battery_mv(0x10, 0x0D) == 4012);
@@ -100,20 +134,22 @@ static void test_battery(void) {
           yk_board_battery_percent(3500) == 1);
     CHECK(yk_board_battery_percent(YK_BOARD_BATT_FULL_MV) == 100 && yk_board_battery_percent(4199) == 99 &&
           yk_board_battery_percent(4368) == 100 && yk_board_battery_percent(4400) == 100);
-    CHECK(yk_board_battery_percent(3880) == 55 && yk_board_battery_percent(4012) == 76);
-    CHECK(yk_board_battery_percent(3550) == 2 && yk_board_battery_percent(3600) == 5 &&
-          yk_board_battery_percent(3650) == 8 && yk_board_battery_percent(3667) == 10 &&
-          yk_board_battery_percent(3705) == 15 && yk_board_battery_percent(3790) == 32);
+    CHECK(yk_board_battery_percent(3880) == 61 && yk_board_battery_percent(4012) == 76);
+    // The bench's middle (11-27): the alerts at 3.61 V (5 %), 3.64 V (10 %), 3.675 V (15 %), 3.71 V (20 %).
+    CHECK(yk_board_battery_percent(3550) == 2 && yk_board_battery_percent(3600) == 4 &&
+          yk_board_battery_percent(3608) == 5 && yk_board_battery_percent(3643) == 10 &&
+          yk_board_battery_percent(3650) == 11 && yk_board_battery_percent(3675) == 15 &&
+          yk_board_battery_percent(3708) == 20 && yk_board_battery_percent(3790) == 45);
     // On the battery, 4.20 V and up is 100 whatever: never a full cell under 100.
     for (int mv = YK_BOARD_BATT_FULL_MV; mv <= 4600; mv += 3) CHECK(yk_board_battery_level(mv, false) == 100);
     // The deep sleep (5 %) never under 3.55 V (项目总策划 11-26): every reading under it is under 5 % (at most the floor's
-    // 2 %), and the first at 5 % is 3.60 V.
+    // 2 %), and the first at 5 % is 3.61 V (3608, the integer table's).
     CHECK(YK_BOARD_BATT_FLOOR_MV == 3550 && yk_board_battery_percent(YK_BOARD_BATT_FLOOR_MV) == YK_BOARD_BATT_FLOOR_PCT);
     for (int mv = 3000; mv < YK_BOARD_BATT_FLOOR_MV; mv++) CHECK(yk_board_battery_percent(mv) < YK_BOARD_BATT_FLOOR_PCT);
     int first5 = 0;
     for (int mv = 3000; mv <= 4400 && !first5; mv++)
         if (yk_board_battery_percent(mv) >= 5) first5 = mv;
-    CHECK(first5 == 3600 && first5 >= YK_BOARD_BATT_FLOOR_MV);
+    CHECK(first5 == 3608 && first5 >= YK_BOARD_BATT_FLOOR_MV);
     // Unplugged, the registers read 0: not a battery at 0 %.
     CHECK(!yk_board_battery_known(yk_board_battery_mv(0x00, 0x00)) && !yk_board_battery_known(1200));
     CHECK(yk_board_battery_known(yk_board_battery_mv(0x6C, 0x5E)) && yk_board_battery_known(3300));
@@ -148,8 +184,8 @@ static void test_battery_adc_and_prefs(void) {
     CHECK(yk_board_vbat_mv(1900) == 3800);
     CHECK(yk_board_vbus_present(2480) && !yk_board_vbus_present(40) && !yk_board_vbus_present(1599));
     // On battery the resting curve; charging takes the rise off and never says 100 % while still charging.
-    CHECK(yk_board_battery_level(3880, false) == 55);
-    CHECK(yk_board_battery_level(4000, true) == 55);
+    CHECK(yk_board_battery_level(3880, false) == 61);
+    CHECK(yk_board_battery_level(4000, true) == 61);
     CHECK(yk_board_battery_level(4300, true) == 97 && yk_board_battery_level(4460, true) == 99);
     CHECK(yk_board_battery_level(4200, false) == 100 && yk_board_battery_level(4199, false) == 99);
     CHECK(yk_board_battery_level(0, false) == -1 && yk_board_battery_level(5000, true) == -1);
@@ -192,6 +228,13 @@ static void test_battery_adc_and_prefs(void) {
     for (int c = 0; c <= 4; c++) CHECK(yk_board_pref_read(YK_PREF_COLORWAY, c) == c && yk_board_pref_clamp(YK_PREF_COLORWAY, c) == c);
     CHECK(yk_board_pref_read(YK_PREF_COLORWAY, 5) == 0 && yk_board_pref_read(YK_PREF_COLORWAY, 254) == 0 &&
           yk_board_pref_clamp(YK_PREF_COLORWAY, 9) == 0 && yk_board_pref_clamp(YK_PREF_COLORWAY, -1) == 0);
+    // The idle rules (Yay 0.3.5): after the colourway; 1 stands, missing, 0 or one this build does not know is 0.
+    CHECK(YK_PREF_IDLE_RULES == 5 && yk_board_pref_default(YK_PREF_IDLE_RULES) == 0 &&
+          yk_board_pref_read(YK_PREF_IDLE_RULES, -1) == 0);
+    CHECK(yk_board_pref_read(YK_PREF_IDLE_RULES, 0) == 0 && yk_board_pref_read(YK_PREF_IDLE_RULES, 1) == 1 &&
+          yk_board_pref_clamp(YK_PREF_IDLE_RULES, 1) == 1 && yk_board_pref_clamp(YK_PREF_IDLE_RULES, 0) == 0);
+    CHECK(yk_board_pref_read(YK_PREF_IDLE_RULES, 2) == 0 && yk_board_pref_read(YK_PREF_IDLE_RULES, 254) == 0 &&
+          yk_board_pref_clamp(YK_PREF_IDLE_RULES, 2) == 0 && yk_board_pref_clamp(YK_PREF_IDLE_RULES, -1) == 0);
     // The buddy (0.1.12): added after the others, which keep their numbers (NVS keys are looked up by them).
     CHECK(YK_PREF_VOLUME == 0 && YK_PREF_BRIGHTNESS == 1 && YK_PREF_SCREEN_OFF == 2 && YK_PREF_BUDDY == 3);
     // Never written (no main firmware does yet): Pip. 0 Pip, 3 Mote, 4 Dial, 5 Bloom stand.
@@ -267,11 +310,18 @@ static void test_font_pack(void) {
     CHECK(yk_font_pack_order(&p, "ja", order) == 1 && order[0] == 0);
 }
 
-// `n` readings `gap_ms` apart, the first `gap_ms` after `t`, the same voltage, USB and 0x11 each time; returns the
-// time of the last.
-static int64_t feed_n(yk_board_batt_t *b, int64_t t, int gap_ms, int n, int mv, bool usb, int sys) {
-    for (int i = 0; i < n; i++) yk_board_batt_feed(b, t += gap_ms, mv, usb, sys);
+// The charge current the cases below H7 were written with: 250 mA x 0.48 Ω = 120 mV, the fixed rise before 0.3.5, so
+// they keep their numbers (they are about the states and the smoothing, not the rise).
+#define OLD_RISE_MA 250
+
+// `n` readings `gap_ms` apart, the first `gap_ms` after `t`, the same voltage, USB, 0x11 and charge current each time;
+// returns the time of the last.
+static int64_t feed_ma(yk_board_batt_t *b, int64_t t, int gap_ms, int n, int mv, bool usb, int sys, int ma) {
+    for (int i = 0; i < n; i++) yk_board_batt_feed(b, t += gap_ms, mv, usb, sys, ma);
     return t;
+}
+static int64_t feed_n(yk_board_batt_t *b, int64_t t, int gap_ms, int n, int mv, bool usb, int sys) {
+    return feed_ma(b, t, gap_ms, n, mv, usb, sys, OLD_RISE_MA);
 }
 
 static void test_battery_display(void) {
@@ -353,14 +403,14 @@ static void test_battery_display(void) {
     // On the battery the chip does not matter.
     b = (yk_board_batt_t){0};
     feed_n(&b, 0, 30000, 1, 3880, false, -1);
-    CHECK(b.state == YK_BOARD_BATT_DISCHARGING && !b.charging && b.percent == 55);
+    CHECK(b.state == YK_BOARD_BATT_DISCHARGING && !b.charging && b.percent == 61);
 
     // H3: smoothing. 18 % on the battery, plugged in: no jump, then 1 at most a reading.
     b = (yk_board_batt_t){0};
     t = feed_n(&b, 0, 30000, 4, 3720, false, 0x00);
     const int before = b.percent;
-    CHECK(before == 18);
-    t = feed_n(&b, t, 30000, 1, 4020, true, 0x12);  // reads 77 % under charge (4020 - 120 = 3900: 58 %)
+    CHECK(before == 21);
+    t = feed_n(&b, t, 30000, 1, 4020, true, 0x12);  // reads 77 % under charge (4020 - 120 = 3900: 62 %)
     CHECK(b.percent == before + 1);
     for (int i = 0; i < 10; i++) {
         const int was = b.percent;
@@ -382,12 +432,12 @@ static void test_battery_display(void) {
     t = feed_n(&b, t, 30000, 4, 3700, true, 0x12);
     CHECK(b.percent == was);
     // Unplugged: no jump; down 1 at most a reading towards the resting value; never up on the battery.
-    t = feed_n(&b, t, 30000, 1, 3760, false, -1);  // 3760: 26 %
+    t = feed_n(&b, t, 30000, 1, 3760, false, -1);  // 3760: 33 %
     CHECK(b.percent == was - 1);
     for (int i = 0; i < 40; i++) t = feed_n(&b, t, 30000, 1, 3760, false, -1);
-    CHECK(b.percent == 26);
+    CHECK(b.percent == 33);
     t = feed_n(&b, t, 30000, 4, 3900, false, -1);  // a higher reading on the battery: stays
-    CHECK(b.percent == 26);
+    CHECK(b.percent == 33);
     // The average starts again on plugging: the reading just after unplugging is not mixed with the charging ones.
     b = (yk_board_batt_t){0};
     t = feed_n(&b, 0, 30000, 4, 4300, true, 0x12);
@@ -398,7 +448,7 @@ static void test_battery_display(void) {
     // The first reading after start is taken as it is (no number before it).
     b = (yk_board_batt_t){0};
     feed_n(&b, 0, 30000, 1, 4020, true, 0x12);  // 4020 - 120 = 3900
-    CHECK(b.percent == 58);
+    CHECK(b.percent == 62);
 
     // H4: 100 only once full; then 1 a reading up to 100; a top-up does not take it back; unknown never 100.
     // Full while charging at the top (项目总策划 11-26): the constant-voltage stage, raw 4400 (4280 with the rise off),
@@ -455,10 +505,10 @@ static void test_battery_display(void) {
     t = feed_n(&b, t, 30000, 1, 4400, true, 0x02);
     CHECK(b.state == YK_BOARD_BATT_FULL && b.percent == 100);
     b = (yk_board_batt_t){0};
-    t = feed_n(&b, 0, 30000, 3, 4000, true, 0x12);  // 55 % (4000 - 120)
-    CHECK(b.percent == 55);
+    t = feed_n(&b, 0, 30000, 3, 4000, true, 0x12);  // 61 % (4000 - 120)
+    CHECK(b.percent == 61);
     t = feed_n(&b, t, 30000, 1, 4260, true, 0x02);  // the chip stops early (300 mA end current): full at once,
-    CHECK(b.state == YK_BOARD_BATT_FULL && b.percent == 56);  // not stopped for a reading while the average catches up
+    CHECK(b.state == YK_BOARD_BATT_FULL && b.percent == 62);  // not stopped for a reading while the average catches up
     for (int i = 0; i < 60; i++) t = feed_n(&b, t, 30000, 1, i % 5 ? 4260 : 4290, true, i % 7 ? 0x02 : 0x12);
     CHECK(b.state == YK_BOARD_BATT_FULL && b.percent == 100);  // 1 a reading up to 100 once full
     b = (yk_board_batt_t){0};
@@ -471,7 +521,7 @@ static void test_battery_display(void) {
     feed_n(&b, t, 30000, 3, 4380, true, 0x12);
     CHECK(b.percent == 100);
 
-    // H5: low and the fault, apart (固件总策划 11-26). Low: charging and the number's reckoning (avg - 120) on the
+    // H5: low and the fault, apart (固件总策划 11-26). Low: charging and the number's reckoning (avg - rise) on the
     // table's 0 %, so charging never shows 0 %: the integer table's 1 % starts at 3500 (3450-3499 compute 0 %).
     b = (yk_board_batt_t){0};
     feed_n(&b, 0, 30000, 1, 3500 + YK_BOARD_CHARGE_RISE_MV - 1, true, 0x12);  // 3499: 0 %, the words
@@ -518,7 +568,7 @@ static void test_battery_display(void) {
     CHECK(b.low && b.fault == YK_BOARD_BATT_FAULT_NO_RISE && b.state == YK_BOARD_BATT_UNKNOWN);
 
     // H6: the guards' level is this reading straight from the voltage. On the battery it is the old percent for
-    // every voltage, so a guard at 5 % (3.60 V on the 11-26 table) fires on that reading, smoothing or not.
+    // every voltage, so a guard at 5 % (3.61 V on the 11-27 table) fires on that reading, smoothing or not.
     for (int mv = 3000; mv <= 4400; mv += 7) {
         b = (yk_board_batt_t){0};
         feed_n(&b, 0, 30000, 1, 4000, false, -1);  // the screen at 80 %: the smoothed number lags
@@ -533,15 +583,90 @@ static void test_battery_display(void) {
         empty_reads = b.level <= 5 ? empty_reads + 1 : 0;  // yay_power: 5 % twice in a row
         if (empty_reads == 2) fired_level = i, fired_shown = b.percent;
     }
-    CHECK(fired_level == 8);  // 3615 mV then 3610 mV: 5 % twice, over the 3.55 V floor (3.565 V in 0.3)
+    CHECK(fired_level == 9);  // 3610 mV then 3605 mV: 5 % twice, over the 3.55 V floor (3.565 V in 0.3)
     CHECK(fired_shown > 5);    // the screen's smoothed number had not got there yet: the guard does not wait for it
     // Plugged in, the level takes the rise off as the old percent did, but is not capped at 99.
     b = (yk_board_batt_t){0};
     feed_n(&b, 0, 30000, 1, 4000, true, 0x12);
-    CHECK(b.level == yk_board_battery_level(4000, true) && b.level == 55);
+    CHECK(b.level == yk_board_battery_level(4000, true) && b.level == 61);
     b = (yk_board_batt_t){0};
     feed_n(&b, 0, 30000, 1, 4460, true, 0x12);
     CHECK(b.level == 100);
+
+    // H7: the charging rise by the charge current (0.3.5, BOSS-2 12-08; #2883 7507618815).
+    CHECK(yk_board_charge_rise_mv(OLD_RISE_MA, 0) == YK_BOARD_CHARGE_RISE_MV);
+    CHECK(yk_board_charge_rise_mv(435, 0) == 209 && yk_board_charge_rise_mv(392, 0) == 188);  // 12-08's two devices
+    CHECK(yk_board_charge_rise_mv(0, 0) == 0 && yk_board_charge_rise_mv(0, 3600000) == 0);  // no current, no rise
+    CHECK(yk_board_charge_rise_mv(687, 0) == 330 && yk_board_charge_rise_mv(688, 0) == 330);  // at most 330
+    CHECK(yk_board_charge_rise_mv(3000, 0) == YK_BOARD_CHARGE_RISE_MAX_MV);
+    // Not read: 0 for the first minute after the plugging or the start, the fixed 120 after it.
+    CHECK(yk_board_charge_rise_mv(-1, 0) == 0 && yk_board_charge_rise_mv(-1, YK_BOARD_RISE_WAIT_MS - 1) == 0);
+    CHECK(yk_board_charge_rise_mv(-1, YK_BOARD_RISE_WAIT_MS) == YK_BOARD_CHARGE_RISE_MV);
+
+    // 三号机 12-08 08:05:56, woken by the plugging: 4096 at rest (87 %); the start reads 4098 with no current yet, 2 s
+    // later 3982 under the start's load, the chip not charging; from 30 s 4300 at 435 mA, then 1 mV to 6 mV a minute
+    // more as the cell charges. Before 0.3.5 the start showed curve(4098 - 120) = 75 % (71 at its first line).
+    CHECK(yk_board_battery_percent(4096) == 87 && yk_board_battery_percent(4098 - YK_BOARD_CHARGE_RISE_MV) == 71);
+    const int at_rest = yk_board_battery_percent(4098);  // 88: the start's reading as it is
+    b = (yk_board_batt_t){0};
+    t = feed_ma(&b, 0, 1, 1, 4098, true, 0x00, -1);   // the start: the chip's current not read yet
+    CHECK(b.percent == at_rest && b.rise_mv == 0 && b.charging);
+    t = feed_ma(&b, t, 2000, 1, 3982, true, 0x00, 0);  // the start's load, the chip answering 0 mA: no rise
+    CHECK(b.percent == at_rest && b.rise_mv == 0);
+    t = feed_ma(&b, t, 10000, 3, 4000, true, 0x00, -1);  // to 32 s, the current not read: 0 within the minute
+    CHECK(b.percent == at_rest && b.rise_mv == 0);
+    for (int i = 0; i < 30; i++) {  // 30 s apart to 15 min: 435 mA, the voltage up 3 mV a reading
+        const int was = b.percent;
+        t = feed_ma(&b, t, 30000, 1, 4300 + 3 * i, true, 0x12, 435);
+        CHECK(b.rise_mv == 209 && b.percent >= was && b.percent <= was + 1 && b.percent >= at_rest);
+    }
+    // The last four, 4378..4387, each 209 off: 4173 at rest, 96 %, the number caught up with it 1 a reading.
+    CHECK(b.rest_mv == 4173 && b.percent == yk_board_battery_percent(b.rest_mv) && b.percent == 96);
+    // The fixed 120 would have shown it near full there (the middle of a charge high, 12-08).
+    CHECK(yk_board_battery_percent(4387 - YK_BOARD_CHARGE_RISE_MV) == 100);
+
+    // The current not read at all (the chip not answering it): 0 the first minute, then the fixed 120 as before.
+    b = (yk_board_batt_t){0};
+    t = feed_ma(&b, 0, 10000, 6, 4100, true, 0x12, -1);  // 10..60 s from the first reading at 10 s
+    CHECK(b.rise_mv == 0 && b.percent == yk_board_battery_percent(4100));
+    t = feed_ma(&b, t, 10000, 1, 4100, true, 0x12, -1);  // 70 s: 60 s since the start
+    CHECK(b.rise_mv == YK_BOARD_CHARGE_RISE_MV);
+    // ... and from a plugging as from a start: unplugged, then plugged in again, the minute is from the plugging.
+    t = feed_ma(&b, t, 10000, 1, 4000, false, -1, -1);
+    CHECK(b.rise_mv == 0 && b.state == YK_BOARD_BATT_DISCHARGING);
+    t = feed_ma(&b, t, 10000, 1, 4000, true, 0x12, -1);
+    CHECK(b.rise_mv == 0);
+    t = feed_ma(&b, t, 59999, 1, 4000, true, 0x12, -1);
+    CHECK(b.rise_mv == 0);
+    t = feed_ma(&b, t, 1, 1, 4000, true, 0x12, -1);
+    CHECK(b.rise_mv == YK_BOARD_CHARGE_RISE_MV);
+    // The rise is each reading's own: the average of readings with their own taken off, not the last one's.
+    b = (yk_board_batt_t){0};
+    t = feed_ma(&b, 0, 10000, 1, 4100, true, 0x12, 0);
+    t = feed_ma(&b, t, 10000, 1, 4300, true, 0x12, 400);  // 4300 - 192 = 4108
+    CHECK(b.avg_mv == 4200 && b.rest_mv == 4104 && b.rise_mv == 192);
+    // The end of the charge: the current down to the end current, the rise with it, the number up to the top. Full by
+    // the top's minute once the reading with its rise off is at 4.20 V (4300 at 200 mA: 4204).
+    b = (yk_board_batt_t){0};
+    t = feed_ma(&b, 0, 2000, 31, 4300, true, 0x12, 200);  // to 62 s: past the grace, the count starts
+    CHECK(b.top_held && !b.full && b.rise_mv == 96);
+    t = feed_ma(&b, t, 2000, 30, 4300, true, 0x12, 200);  // a minute at the top
+    CHECK(b.full && b.state == YK_BOARD_BATT_FULL);
+    // ... but at 400 mA the same 4300 is 4108 at rest: charging, no count.
+    b = (yk_board_batt_t){0};
+    feed_ma(&b, 0, 2000, 100, 4300, true, 0x12, 400);
+    CHECK(!b.top_held && !b.full && b.state == YK_BOARD_BATT_CHARGING);
+    // Low by the current's rise too: 3600 at 300 mA is 3456 at rest (the table's 0 %): the words; at 100 mA, 3552: 2 %.
+    b = (yk_board_batt_t){0};
+    feed_ma(&b, 0, 30000, 1, 3600, true, 0x12, 300);
+    CHECK(b.low);
+    b = (yk_board_batt_t){0};
+    feed_ma(&b, 0, 30000, 1, 3600, true, 0x12, 100);
+    CHECK(!b.low && b.percent == 2);
+    // On the battery the current is not looked at.
+    b = (yk_board_batt_t){0};
+    feed_ma(&b, 0, 30000, 1, 3880, false, -1, 435);
+    CHECK(b.rise_mv == 0 && b.percent == 61 && b.rest_mv == 3880);
 }
 
 /** Readings into the calibration, `gap_ms` apart: the last result (and *k). */
@@ -716,6 +841,7 @@ int main(void) {
     test_touch_point();
     test_audio_rates();
     test_rtc_regs();
+    test_rtc_ctl();
     printf("%s: %d checks, %d failures\n", failures ? "FAIL" : "ok", checks, failures);
     return failures ? 1 : 0;
 }

@@ -15,9 +15,11 @@
 # links yk_app_folder_question() weakly, and yk_app_ring.c's key brings the file into every image with the ring.
 # 11-21: development builds' `yay <name>` commands in PSRAM, no fixed limit (yk_app_dev.c, host tested on stubs); in
 # other builds the file is empty and yaykit_app.c keeps its table of 30.
+# 熄屏全系统统一 2 (kit 1.17, Yay 0.3.5): an extension's screen darkened by the framework and its way back to Yay when
+# nobody uses it (yk_app_idle.c; the rules pure in yk_app_idle_logic.c, host tested).
 idf_component_register(SRCS "yaykit_app.c" "yk_app_logic.c" "yk_app_ring.c" "yk_recovery_logic.c" "yk_recovery.c"
                             "yk_app_power.c" "yk_app_power_logic.c" "yk_app_sheet.c" "yk_app_grant.c"
-                            "yk_app_grant_words.c" "yk_app_dev.c"
+                            "yk_app_grant_words.c" "yk_app_dev.c" "yk_app_idle.c" "yk_app_idle_logic.c"
     INCLUDE_DIRS "include"
     REQUIRES json esp_common yaykit_key
     PRIV_REQUIRES yaykit_link yaykit_ui yaykit_voicecode yaykit_board yaykit_strings lvgl__lvgl nvs_flash app_update console esp_system

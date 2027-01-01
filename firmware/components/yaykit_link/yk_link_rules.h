@@ -55,6 +55,23 @@ uint16_t yk_rules_payload_max(uint16_t mtu);
 /** The longest frame yk_link_keep_send() can seal into one notification at this MTU (0: none). */
 uint16_t yk_rules_frame_room(uint16_t mtu);
 
+/** No connection: NimBLE's BLE_HS_CONN_HANDLE_NONE (yk_link_keep.c checks they are the same). */
+#define YK_RULES_NO_CONN 0xFFFF
+
+/** What an event of connection `conn` is to the long mode's connection going on (`current`, YK_RULES_NO_CONN for
+ *  none). NimBLE (IDF 5.5, ble_gap.c) tells a peripheral its connection (BLE_GAP_EVENT_CONNECT) only after it has read
+ *  the phone's version and features, about 0.1 s on; a phone that remembers this device encrypts at once, and its
+ *  subscriptions come back and its first reads and writes come in before that (an iPhone 13, 12-07: `encrypted` 92 ms
+ *  before `connected`). So a connection begins at its first event, whichever it is, and `connected` after it is the
+ *  same connection: what came before it stays. */
+typedef enum {
+    YK_RULES_CONN_SAME,   // the connection going on
+    YK_RULES_CONN_BEGIN,  // the first event of a new connection: begin it (nothing trusted, nothing subscribed yet)
+    YK_RULES_CONN_OTHER,  // not this connection (none named, or another while one goes on: NimBLE keeps one)
+} yk_rules_conn_t;
+
+yk_rules_conn_t yk_rules_conn(uint16_t current, uint16_t conn);
+
 #ifdef __cplusplus
 }
 #endif

@@ -12,4 +12,4 @@ idf_component_register(SRCS ${srcs}
     INCLUDE_DIRS "include"
     REQUIRES json
     PRIV_REQUIRES app_update protocomm wifi_provisioning bt console esp_timer esp_event mbedtls esp_psram spi_flash esp_hw_support
-                  heap nvs_flash)
+                  heap nvs_flash esp_ringbuf)

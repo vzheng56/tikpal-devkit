@@ -14,6 +14,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -32,6 +33,14 @@ bool board_direct_active(void);
  * Returns once the panel has it all. ESP_ERR_INVALID_ARG for an odd or off-screen rectangle; ESP_ERR_INVALID_STATE
  * when not begun. */
 esp_err_t board_direct_blit(const void *src, int stride, int x, int y, int w, int h);
+
+/* (Yay 0.3.4, added; B-043: 「我的应用」 draws its moving frames straight into the band, no copy) The band's two
+ * halves: `*bytes` each, 16-byte aligned, internal and DMA-capable. ESP_ERR_INVALID_STATE when not begun. */
+esp_err_t board_direct_halves(uint8_t *half[2], size_t *bytes);
+/* w x h big-endian RGB565 pixels, tight (w a row), from half k (0 or 1) to (x, y); x, y, w and h even. `wait`: returns
+ * once the panel has them (a frame's last); else once queued: the next send waits for it before its own address
+ * command, so half k is free to draw into again once the other half's send has returned. */
+esp_err_t board_direct_send(int k, int x, int y, int w, int h, bool wait);
 
 #ifdef __cplusplus
 }

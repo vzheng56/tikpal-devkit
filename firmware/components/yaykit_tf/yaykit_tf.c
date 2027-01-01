@@ -38,7 +38,7 @@
 #define TF_PIN_CLK 2
 #define TF_PIN_D0 3
 #define TF_MAX_FILES 4
-#define TF_SYS_DIRS 4
+#define TF_SYS_DIRS 6
 #define TF_SHUTDOWN_WAIT_MS 100
 #define TF_POLL_MS 10
 
@@ -233,9 +233,11 @@ static void unmount_now(void) {
 }
 
 /** The card, its volume at /sdcard. Never formats: what is not FAT stays as it is, and is refused. */
-static esp_err_t mount_now(void) {
+static esp_err_t mount_now(bool *answers) {
     esp_err_t err = card_open();
+    *answers = err != ESP_ERR_TIMEOUT;  // ESP-IDF's for no answer to a command
     if (err != ESP_OK) return err;
+    yk_tf_core_answered(&s_core);
     err = ff_diskio_get_drive(&s->pdrv);
     if (err != ESP_OK) {
         s->pdrv = FF_DRV_NOT_USED;
@@ -281,7 +283,10 @@ static void clean_once(void) {
     const int64_t t0 = esp_timer_get_time();
     const yk_tf_pkg_err_t apps = yk_tf_fat_cleanup(YK_TF_SYS_ROOT "/" YK_TF_SYS_APPS);
     const yk_tf_pkg_err_t buddy = yk_tf_fat_cleanup(YK_TF_SYS_ROOT "/" YK_TF_SYS_BUDDY);
-    printf("YK_TF cleaned apps=%d buddy=%d ms=%d\n", apps, buddy, (int)((esp_timer_get_time() - t0) / 1000));
+    const yk_tf_pkg_err_t icon = yk_tf_fat_cleanup(YK_TF_SYS_ROOT "/" YK_TF_SYS_ICON);  // Yay 0.3.4's icons
+    const yk_tf_pkg_err_t a8 = yk_tf_fat_cleanup(YK_TF_SYS_ROOT "/" YK_TF_SYS_ICON_A8);  // ... and their A8 ones
+    printf("YK_TF cleaned apps=%d buddy=%d icon=%d a8=%d ms=%d\n", apps, buddy, icon, a8,
+           (int)((esp_timer_get_time() - t0) / 1000));
 #endif
 }
 
@@ -307,18 +312,20 @@ static void on_shutdown(void) {
 
 // ---------------------------------------------------------------- yaykit_tf.h
 
-esp_err_t yk_tf_acquire(void) {
+static esp_err_t acquire(bool look) {
     if (!ready()) return ESP_ERR_NO_MEM;
     lock();
     const bool bluetooth = yk_link_ble_active && yk_link_ble_active();
     const size_t free_before = internal_free();
     esp_err_t err;
-    switch (yk_tf_core_acquire(&s_core, now_ms(), bluetooth, free_before)) {
+    switch ((look ? yk_tf_core_look : yk_tf_core_acquire)(&s_core, now_ms(), bluetooth, free_before)) {
     case YK_TF_GO_HOLD: err = ESP_OK; break;
     case YK_TF_GO_MOUNT: {
         const uint64_t t0 = now_ms();
-        err = mount_now();
-        yk_tf_core_mounted(&s_core, err == ESP_OK, now_ms());
+        bool answers;
+        err = mount_now(&answers);
+        if (answers) yk_tf_core_mounted(&s_core, err == ESP_OK, now_ms());
+        else yk_tf_core_missed(&s_core, look, now_ms());
         printf("YK_TF mount err=%s ms=%" PRIu64 " internal_free=%u fails=%u\n", esp_err_to_name(err), now_ms() - t0,
                (unsigned)internal_free(), s_core.fails);
         if (err == ESP_OK) {
@@ -336,6 +343,8 @@ esp_err_t yk_tf_acquire(void) {
     unlock();
     return err;
 }
+
+esp_err_t yk_tf_acquire(void) { return acquire(false); }
 
 void yk_tf_release(void) {
     if (!__atomic_load_n(&s, __ATOMIC_ACQUIRE)) return;
@@ -383,6 +392,8 @@ void yk_tf_card_known(yk_tf_known_t *out) {
     const tf_t *t = __atomic_load_n(&s, __ATOMIC_ACQUIRE);
     yk_tf_core_known(&s_core, now_ms(), t ? t->total_kb : 0, t ? t->free_kb : 0, out);
 }
+
+esp_err_t yk_tf_card_look(void) { return acquire(true); }
 
 const char *yk_tf_card_sys_dir(const char *name) {
     if (!yk_tf_name_ok(name) || !ready()) return NULL;
@@ -446,6 +457,7 @@ esp_err_t yk_tf_card_lend(uint32_t wait_ms, uint32_t *sectors) {
     } else {
         err = card_open();
         if (err == ESP_OK) {
+            yk_tf_core_answered(&s_core);
             s->lent = true;
             s->layout_due = true;
             if (sectors) *sectors = (uint32_t)s->card.csd.capacity;

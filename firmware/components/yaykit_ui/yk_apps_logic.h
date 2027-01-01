@@ -254,6 +254,39 @@ int yk_text_fit(const char *text, yk_glyph_width_fn width, void *ctx, int max_w,
 /** The first character of a name (what stands in for its icon); "" for none. */
 void yk_first_char(const char *name, char out[5]);
 
+// ---------------------------------------------------------------- a place's icon (B-038, Yay 0.3.3)
+
+/** Where the icon of a place on the ring comes from (yk_apps_icon_source()). */
+typedef enum {
+    YK_APPS_ICON_FIRST = 0,  // nowhere: the name's first character stands in
+    YK_APPS_ICON_OWN,        // 「更多」 or 「设置」: the ring draws its own (three dots, a gear)
+    YK_APPS_ICON_ITEM,       // the caller's yk_apps_item_t.icon, as it is
+    YK_APPS_ICON_CATALOG,    // the shared catalog's (yk_catalog.h)
+    YK_APPS_ICON_FALLBACK,   // yk_apps_set_icon_fallback()'s
+} yk_apps_icon_from_t;
+
+/** The pixels a catalog's or a fallback's icon is made from: 64 x 64 in `format` (yk_icon_format_t), A8 drawn in
+ *  `color` (0xRRGGBB). */
+typedef struct {
+    uint8_t format;
+    const uint8_t *px;
+    uint32_t color;
+} yk_apps_icon_px_t;
+
+/** A catalog entry's icon pixels in its own format (on the device: yk_catalog_icon() into a scratch buffer), or NULL:
+ *  not readable (broken on flash, no memory). */
+typedef const uint8_t *(*yk_apps_catalog_px_t)(const yk_catalog_entry_t *e, void *ctx);
+
+/** The icon of the place for `slug`, the first of these that gives one: none for `own` (「更多」, 「设置」); the caller's
+ *  (`item_icon`); the catalog's entry `e` (NULL: no catalog, or `slug` not in it) when it has an icon and `read` gives
+ *  its pixels; `fb` (yk_apps_set_icon_fallback(); NULL: none set) when it gives A8 for `slug`; else the first
+ *  character. Each is asked only when all before it gave nothing; `fb` gets *color set to YK_INK first. With `fb` NULL
+ *  this is the ring before 0.3.3, exactly. *px: the pixels for CATALOG and FALLBACK, zero otherwise. Pure: reading
+ *  flash is `read`'s. */
+yk_apps_icon_from_t yk_apps_icon_source(const char *slug, bool own, bool item_icon, const yk_catalog_entry_t *e,
+                                        yk_apps_catalog_px_t read, void *read_ctx, yk_apps_icon_fallback_t fb,
+                                        void *fb_ctx, yk_apps_icon_px_t *px);
+
 // ---------------------------------------------------------------- the catalog's bytes (yk_catalog.h)
 
 #define YK_CATALOG_MAGIC   0x43414B59u  // "YKAC"
@@ -265,8 +298,8 @@ void yk_first_char(const char *name, char out[5]);
 /** CRC-32 (IEEE), continuing from `crc` (0 to start). (yaykit_board has a one-shot yk_crc32 of its own.) */
 uint32_t yk_catalog_crc32(uint32_t crc, const void *data, size_t len);
 /** The region's bytes for this catalog: what to write at offset 0 (header) and at YK_CATALOG_TABLE_AT (the
- *  table, then the icons). out must hold YK_CATALOG_REGION bytes; returns the bytes used from 0 (0 when it does
- *  not fit or an entry is bad). The icon offsets and CRCs are filled into the copy written. */
+ *  table, then the icons). `size` bytes of out, yk_catalog_bytes() at least; returns the bytes used from 0 (0 when it
+ *  does not fit or an entry is bad). The icon offsets and CRCs are filled into the copy written. */
 size_t yk_catalog_encode(const yk_catalog_t *cat, const uint8_t *const icons[], uint8_t *out, size_t size);
 /** The header's fields; false when it is not a catalog this reader knows. *table_len: bytes of the table. */
 bool yk_catalog_decode_header(const uint8_t *h, yk_catalog_t *out, uint32_t *table_len, uint32_t *table_crc);
@@ -278,6 +311,19 @@ bool yk_catalog_decode_table(const uint8_t *t, uint32_t len, uint32_t crc, yk_ca
  *  (255: as it is; YK_APPS_DIM_OPA: an app not installed), so it sits on the disc with its corners clear. A8 is
  *  drawn in `color`. */
 void yk_icon_rgb565a8(uint8_t format, const uint8_t *src, uint32_t color, uint8_t opa, uint8_t *dst);
+/** An icon made at full opacity (yk_apps_item_t.px), dimmed as the above would have made it at `opa`. */
+void yk_icon_dim(uint8_t *rgb565a8, uint8_t opa);
+
+// A place whose icon is on its way (Yay 0.3.10, the user's 12-22: 「圆底上转一小圈，里面放名字首字」): a quarter of a circle
+// turning round the first character (YK_RINGS_FIRST_PX), inside the disc. A step every YK_APPS_SPIN_MS, 10 a second at
+// most, a turn in 1.2 s; each step repaints the boxes of the arc before and the arc now, nothing else (yk_apps.c spin).
+#define YK_APPS_SPIN_MS 100
+#define YK_APPS_SPIN_STEP 30  // degrees
+#define YK_APPS_SPIN_DEG 90   // the arc
+#define YK_APPS_SPIN_R 42     // its outer edge
+#define YK_APPS_SPIN_W 4
+/** Where the arc begins at now_ms: degrees clockwise from 3 o'clock (LVGL's), a multiple of YK_APPS_SPIN_STEP. */
+int yk_apps_spin(uint32_t now_ms);
 
 // ---------------------------------------------------------------- the hint arrow (device-controls.md 2)
 
@@ -328,3 +374,9 @@ bool yk_hint_apply(yk_hint_state_t *s, yk_hint_event_t ev);
 bool yk_hint_shown(yk_hint_state_t *s, yk_hint_kind_t kind);
 /** The kind's own line. */
 const char *yk_hint_text(yk_hint_kind_t kind, bool english);
+
+/** Whether an app on the device's package cache (flash or card) or planned (not coming soon) is shown on the ring and
+ *  「我的应用」 (Yay 0.3.3, 项目总策划【定案 21:48】; B-038's #3469 for the planned ones): with the store's list (`list`,
+ *  the 8 Yay got this start) only one it lists, kept, not deleted; with none (NULL: no list since the start, no
+ *  network) every one, as before. In a slot an app is always shown, and is not asked about. The one rule of both. */
+bool yk_apps_listed(const yk_catalog_t *list, const char *slug);

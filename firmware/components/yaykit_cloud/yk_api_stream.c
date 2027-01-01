@@ -160,3 +160,4 @@ bool yk_api_stream_path(const char *id, int seq, char *out, size_t size) {
                             : snprintf(out, size, "/device/v1/files/%s/stream", id);
     return n > 0 && (size_t)n < size;
 }
+

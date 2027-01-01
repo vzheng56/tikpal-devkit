@@ -40,7 +40,7 @@
 | `minYay` | 是 | 最低要哪一版 Tikpal 主固件。至少写开发包对应的那一版（`./kit version` 的 `yay`；开发包 1.11 是 0.1.22） |
 | `apiLevel` | 建议 | 开发包的接口级别（`./kit version` 的 `apiLevel`） |
 | `capabilities` | 是 | 要用的云能力和限额，最小权限：设备令牌只许这些。不要云能力就写 `{}`。要什么，先在开发者平台这个应用的「能力和权限」页申请；这里写的只能比批的少，不能多 |
-| `launch` | 要让伙伴用说话打开就要 | `summary`：一句话说它能做什么（≤ 300 字）。`examples`：用户会说的话，每种语言最多 12 句、每句 ≤ 80 字，两类都要有：点了名的（「打开计时器」）和没点名、只说想做什么的（「帮我计时十分钟」），伙伴找应用主要靠后一类。`params`：主固件能带给你的启动参数（见下） |
+| `launch` | 要让伙伴用说话打开就要 | `summary`：一句话说它能做什么（≤ 300 字）。`examples`：用户会说的话，每种语言最多 12 句、每句 ≤ 80 字，两类都要有：点了名的（「打开计时器」）和没点名、只说想做什么的（「帮我计时十分钟」），伙伴找应用主要靠后一类。`params`：主固件能带给你的启动参数（见下）。每轮对话伙伴的模型只读其中一部分，见下面的[伙伴的模型读到多少](#伙伴的模型读到多少) |
 | `aliases` | 是 | 别的叫法，每种语言最多 8 个；没有就写空数组 `{"zh": [], "en": []}` |
 | `scenes` | 是 | 在商城哪一类里，1–3 个：`party` 聚会、`learning` 学习、`relax` 放松、`language` 语言、`focus` 专注、`tools` 工具 |
 | `audience` | 是 | `kids`、`adults` 或 `all` |
@@ -52,6 +52,14 @@
 | `permissions` | 用到就写 | 用到的 Tikpal Voice 硬件、小程序要的手机能力、要读的共享文件夹，审核拿它对代码。`device`：用到的每样写一次：`microphone` 麦克风、`speaker` 喇叭、`motion` 姿态、`tf_card` TF 卡上你自己的目录（`yk_tf_*`）、`bluetooth` 蓝牙、`bluetooth_unpaired` 不配对的蓝牙口（开发包 1.11 起，`apiLevel` 至少 6，`yk_link_keep_start_unpaired()`；它含蓝牙，不用再写 `bluetooth`；要申请，暂未开放，见[应用指南](app-guide.md)第 9 节「1.11」）、`vibration` 振动（开发包 1.11 起，`yk_haptic_*`；申请就批）、`network` 联网（开发包 1.14 起：应用自己连 Wi-Fi 上网或进局域网，比如自己起 Wi-Fi、连自己的服务器或家里的设备；只用开发包的云能力（`yk_cloud_*`）的不用写；要在「能力和权限」申请，批了才能交，审核看镜像里连的是哪些地址；镜像里有网络，却既没有云能力也没有 `network`，交不上；`./kit check` 看到你的代码直接调 `esp_wifi_*`、`esp_netif_*`、`lwip_*`、`esp_http_client_*` 这些却没写 `network`，会提醒一句）。`phone`：小程序要的手机能力，一样一句为什么用（每种语言 120 字以内）。`folders`（开发包 1.10 起）：见下面的[共享文件夹 `permissions.folders`](#共享文件夹-permissionsfolders) |
 | `privacy` | 收用户数据就写 | `collects`：收用户的什么、为什么，一种一条，什么都不收写空列表 `{"collects": []}`。六种：`voice` 声音、`text` 文字、`photos` 照片、`location` 位置、`usage` 使用记录、`files` 用户拷进 Tikpal Voice 的文件（开发包 1.10 起：读了共享文件夹、又把内容往外传的才写）。`why` 中文、英文必填，每种语言 200 字以内，商店页上照登 |
 
+### 伙伴的模型读到多少
+
+`launch` 里的字，找应用、商店搜索的时候整段都用。可是每一轮对话，伙伴的模型在应用列表里只读到一部分，按字符数算，英文也一样。最要紧的写在前面：
+
+- `summary`：只读前 30 个字，装了的、还没装的应用都一样。头一句就说清它能做什么。
+- `examples`：还没装的应用，列表里最多列 12 个，每个只读前 3 句、每句前 12 个字。伙伴改用「找应用」去搜的时候不列这一行，搜时整段都用。最常说的、短的放在前 3 句。装了的应用不读例句。
+- `params`：装了的应用，最多读前 6 个参数，每个参数的说明只读前 40 个字（见下）。
+
 ### 启动参数 `launch.params`
 
 主固件打开你时能带的参数，键名是参数名，值说明它：
@@ -59,11 +67,12 @@
 ```json
 "params": {
   "minutes": {"type": "number", "description": "要计时多少分钟"},
-  "sound": {"type": "string", "description": "到点用什么声音", "enum": ["bell", "chime"]}
+  "sound": {"type": "string", "description": "到点用什么声音：bell 铃声、chime 风铃", "enum": ["bell", "chime"]}
 }
 ```
 
-- `type`：`string`、`number` 或 `boolean`；`description`：给伙伴的模型看，它按这个决定传什么；`enum`：只能是这几个值。
+- `type`：`string`、`number` 或 `boolean`；`enum`：只能是这几个值。
+- `description`：给伙伴的模型看，它按这个决定传什么。模型会看到 `enum` 的几个值，`description` 只读前 40 个字，后面的读不到。把每个值的意思写进这 40 个字里，常用的放前面，开头不用写「这是什么参数」。超过 40 个字，`./kit check` 会提示。
 - 只写固件真读的参数。读法见[应用开发指南](app-guide.md)第 5 节。
 
 ## 记录 `records`

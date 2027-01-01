@@ -5,7 +5,7 @@ tikpal-r1 圆屏（ESP32-S3R8、32 MB Flash、8 MB PSRAM、466×466 AMOLED）的
 | 文件 | 内容 |
 |---|---|
 | `include/board.h`、`board.c` | 外设电源（GPIO21）、共用 I2C、SH8601 屏幕（QSPI）、CST820 触摸、LVGL 任务和锁、亮度；引脚表在 `board.h` 开头 |
-| `board_rtc.c`、`rtc_regs.c` | PCF85063A 时钟（`board_rtc_init`、`board_rtc_save`、`board_rtc_restored`）：断网重启后从时钟芯片恢复系统时间，SNTP 校准后写回 |
+| `board_rtc.c`、`rtc_regs.c` | PCF85063A 时钟（`board_rtc_init`、`board_rtc_save`、`board_rtc_restored`）：断网重启后从时钟芯片恢复系统时间，SNTP 校准后写回。芯片按 24 小时制用：存时清掉 Control_1 的 12_24 位；开机读到 STOP 或 12_24 为 1 就不恢复（固件 0.3.4，#2883 7469572738），每次开机打一行 Control_1 原值。`board_rtc_dev.h` 读写原始寄存器，只在 `CONFIG_YAY_DEV`（Yay 的 `yay rtc`） |
 | `lvgl_mem_psram.c` | LVGL 的内存放 PSRAM（`CONFIG_LV_USE_CUSTOM_MALLOC=y`） |
 | `include/audio.h`、`audio.c` | 一个 I2S 口：ES8311 放音、ES7210 四路麦克风（TDM）；采样率开机时选 24 kHz（默认）或 16 kHz |
 | `include/cjk_font.h`、`cjk_font.c`、`yk_font_pack.c` | 从 `fonts` 分区映射字体包，按语言选主字体，交给 LVGL TinyTTF |
@@ -35,7 +35,7 @@ esptool_py_flash_to_partition(flash "fonts" "${CMAKE_CURRENT_LIST_DIR}/../../com
 
 共享设置（P10）：`board_pref_*()` 读写 NVS `yk_pref` 的 `volume`、`bright`、`screen_off`，0.1.12 起还有伙伴 `buddy`（`YK_PREF_BUDDY`，u8：0 Pip、3 Mote、4 Dial、5 Bloom，1、2 作废，不认识的值当 Pip；只由主固件写，扩展只读；只加不改，`YK_API_LEVEL` 不变），0.1.17 起还有这台的语言 `lang`（平台的写法，只由主固件写）；第一次读音量时，如果 `yk_pref` 里还没有，就从主固件原来的 `yay/volume` 搬一次。`board_display_start_opts()` 的 `start_dark` 让屏幕起来时保持黑（初始化序列里亮度写 0），应用画完第一帧再调亮度；`board_brightness_raw_set(0..255)` 直接写面板刻度。息屏默认 30 秒（P22 起；以前是 180 秒）。
 
-息屏（P22）：`board_display_sleep()` 把亮度降到 0、SH8601 关显示（`0x28`），并关掉 LVGL 的重画（`lv_display_enable_invalidation`，是计数，和 `lv_qrcode` 自己的开关不冲突）；触摸芯片不再读，息屏期间 `board_touch_read()` 返回 `ESP_ERR_INVALID_STATE`。`board_display_wake(percent)` 开显示、设亮度（`-1` 用共享亮度）、整屏重画，触摸马上照常读。CST820 不进深度休眠：深度休眠只能靠复位脚出来，真机上亮屏时的这次复位和开麦撞在同一条 I2C 上，5 次里 3 次 ES7210 读写出错，1 次麦克风没打开（2026-10-21）。不读它时，芯片没被触摸就自己进低功耗扫描。
+息屏（P22）：`board_display_sleep()` 把亮度降到 0、SH8601 关显示（`0x28`），并关掉 LVGL 的重画（`lv_display_enable_invalidation`，是计数，和 `lv_qrcode` 自己的开关不冲突）；触摸芯片不再读，息屏期间 `board_touch_read()` 返回 `ESP_ERR_INVALID_STATE`。`board_display_wake(percent)` 开显示、设亮度（`-1` 用共享亮度）、整屏重画（当前屏和 `lv_layer_sys()` 一起标；当前屏被上面一层藏起来时，只标它等于什么也没标，B-048），触摸马上照常读。CST820 不进深度休眠：深度休眠只能靠复位脚出来，真机上亮屏时的这次复位和开麦撞在同一条 I2C 上，5 次里 3 次 ES7210 读写出错，1 次麦克风没打开（2026-10-21）。不读它时，芯片没被触摸就自己进低功耗扫描。
 
 引脚（参考原理图 `yaykit/docs/hardware/ESP32-S3-1.75-AMOLED-AI.pdf`）：V_BAT 经 100k/100k 分压到 GPIO17，USB 5 V 经 200k/200k 到 GPIO18；触摸 TP_INT 在 GPIO11 或 GPIO13：2026-10-21 实测 GPIO13 以 59 Hz 跳（屏幕 TE），GPIO11 平时高，所以 TP_INT 应是 GPIO11，按屏幕确认后写进 `CONFIG_YK_BOARD_TOUCH_INT_GPIO`；插着 USB 时 GPIO17 读到约 4.40 V（充电输出，和 SW6106 一致）；QMI8658 的 INT1/INT2 在 GPIO47/48（`yaykit_motion` 现在不用中断）。
 

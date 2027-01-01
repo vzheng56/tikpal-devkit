@@ -152,6 +152,7 @@ static esp_err_t send_once(esp_http_client_method_t method, const char *path, co
     return ESP_FAIL;
 }
 
+
 /** A call with the app's token, again once with a new token when it expired. ESP_OK for a 2xx answer; `res` holds
  *  the body either way, `*code` the refusal. */
 static esp_err_t call(esp_http_client_method_t method, const char *path, const char *content_type, const uint8_t *body,
@@ -171,7 +172,9 @@ static esp_err_t call(esp_http_client_method_t method, const char *path, const c
             return ESP_FAIL;
         }
         const char *why = NULL;
-        if (send_once(method, path, token, content_type, body, len, sha256, timeout_ms, wait_ms, res, &why) != ESP_OK) {
+        const esp_err_t sent = send_once(method, path, token, content_type, body, len, sha256, timeout_ms, wait_ms, res, &why);
+        memset(token, 0, sizeof(token));
+        if (sent != ESP_OK) {
             // An answer not in time is the network's (as ever: everything waits), but a completion's (says_timeout):
             // registering again tells whether the platform joined it.
             *code = why && (says_timeout || strcmp(why, "TIMEOUT")) ? why : "NETWORK";
@@ -204,8 +207,8 @@ esp_err_t yk_cloud_stream_register(const yk_cloud_stream_t *file, yk_cloud_strea
         return ESP_ERR_NO_MEM;
     }
     yk_http_response_t res;
-    esp_err_t err = call(HTTP_METHOD_POST, path, "application/json", (const uint8_t *)body, strlen(body), NULL,
-                         TIMEOUT_MS, TIMEOUT_MS, false, &res, code);
+    esp_err_t err = call(HTTP_METHOD_POST, path, "application/json", (const uint8_t *)body, strlen(body), NULL, TIMEOUT_MS,
+                         TIMEOUT_MS, false, &res, code);
     cJSON_free(body);
     if (err == ESP_OK && !yk_api_stream_state(res.body, out)) {
         *code = "SERVER";
@@ -225,9 +228,8 @@ esp_err_t yk_cloud_stream_chunk(const char *id, int seq, const uint8_t *data, si
         return ESP_ERR_INVALID_ARG;
     }
     yk_http_response_t res;
-    const esp_err_t err =
-        call(HTTP_METHOD_PUT, path, "application/octet-stream", data, len, sha256, TIMEOUT_MS, TIMEOUT_MS, false, &res,
-             code);
+    const esp_err_t err = call(HTTP_METHOD_PUT, path, "application/octet-stream", data, len, sha256, TIMEOUT_MS, TIMEOUT_MS,
+                               false, &res, code);
     yk_http_free(&res);
     return err;
 }
@@ -250,8 +252,7 @@ esp_err_t yk_cloud_stream_complete(const char *id, const yk_cloud_stream_end_t *
     // at most (TIMEOUT: registering again says whether it is joined), the stop asked every half second.
     const int ms = yk_api_stream_complete_ms(end->duration_ms);
     const esp_err_t err = call(HTTP_METHOD_POST, path, "application/json", (const uint8_t *)body, strlen(body), NULL, ms,
-                               s_stop ? yk_api_stream_complete_stoppable_ms(end->duration_ms) : ms, s_stop != NULL, &res,
-                               code);
+                               s_stop ? yk_api_stream_complete_stoppable_ms(end->duration_ms) : ms, s_stop != NULL, &res, code);
     cJSON_free(body);
     yk_http_free(&res);
     return err;

@@ -16,8 +16,8 @@ static const char *TAG = "board_pref";
 
 #define NS "yk_pref"
 
-static const char *const KEYS[] = {"volume", "bright", "screen_off", "buddy", "colorway"};  // by yk_pref_t; buddy and
-                                                                                          // colorway are u8s
+static const char *const KEYS[] = {"volume", "bright", "screen_off", "buddy", "colorway", "idle_rules"};  // by yk_pref_t;
+                                                                                   // buddy, colorway, idle_rules: u8s
 
 /** The stored value or -1. */
 static int load(yk_pref_t which) {
@@ -102,24 +102,32 @@ static int get_u8(yk_pref_t which) {
     return yk_board_pref_read(which, v == 0xFF ? -1 : v);
 }
 
-int board_pref_colorway(void) { return get_u8(YK_PREF_COLORWAY); }
-
-esp_err_t board_pref_set_colorway(int colorway) {
-    const uint8_t value = (uint8_t)yk_board_pref_clamp(YK_PREF_COLORWAY, colorway);
+/** A u8 preference set: clamped, and no flash write for the same value. */
+static esp_err_t set_u8(yk_pref_t which, int v) {
+    const uint8_t value = (uint8_t)yk_board_pref_clamp(which, v);
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "%s not saved: %s", KEYS[YK_PREF_COLORWAY], esp_err_to_name(err));
+        ESP_LOGW(TAG, "%s not saved: %s", KEYS[which], esp_err_to_name(err));
         return err;
     }
     uint8_t old = 0xFF;
-    if (nvs_get_u8(h, KEYS[YK_PREF_COLORWAY], &old) != ESP_OK || old != value) {  // no flash write for the same value
-        err = nvs_set_u8(h, KEYS[YK_PREF_COLORWAY], value);
+    if (nvs_get_u8(h, KEYS[which], &old) != ESP_OK || old != value) {  // no flash write for the same value
+        err = nvs_set_u8(h, KEYS[which], value);
         if (err == ESP_OK) err = nvs_commit(h);
     }
     nvs_close(h);
     return err;
 }
+
+int board_pref_colorway(void) { return get_u8(YK_PREF_COLORWAY); }
+
+esp_err_t board_pref_set_colorway(int colorway) { return set_u8(YK_PREF_COLORWAY, colorway); }
+
+// The idle rules (Yay 0.3.5): a u8 under its own key, added as the colourway was.
+int board_pref_idle_rules(void) { return get_u8(YK_PREF_IDLE_RULES); }
+
+esp_err_t board_pref_set_idle_rules(int rules) { return set_u8(YK_PREF_IDLE_RULES, rules); }
 
 #define NAME_KEY "buddy_name"
 

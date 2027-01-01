@@ -17,6 +17,10 @@ static int64_t days_from_civil(int64_t y, int m, int d)
     return era * 146097 + doe - 719468;
 }
 
+uint8_t rtc_ctl_halted(uint8_t ctl) { return (uint8_t)((ctl | RTC_STOP) & ~RTC_12_24); }
+uint8_t rtc_ctl_running(uint8_t ctl) { return (uint8_t)(ctl & ~(RTC_STOP | RTC_12_24)); }
+bool rtc_ctl_trusted(uint8_t ctl) { return !(ctl & (RTC_STOP | RTC_12_24)); }
+
 bool rtc_regs_to_unix(const uint8_t r[RTC_TIME_REGS], int64_t *unix_s)
 {
     if (r[0] & RTC_OS) return false;

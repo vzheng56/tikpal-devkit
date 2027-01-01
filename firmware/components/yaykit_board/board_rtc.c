@@ -40,14 +40,17 @@ void board_rtc_init(void)
         ESP_LOGW(TAG, "clock chip not answering");
         return;
     }
-    if ((ctl & RTC_STOP) || !rtc_regs_to_unix(r, &t)) {
-        ESP_LOGI(TAG, "no stored time (%s): waiting for the network", ctl & RTC_STOP ? "stopped" : "never set or lost");
+    /* One line every start, a release's too, with Control_1 as read: a chip counting 12-hour time shows here. Nothing
+     * is written: the next board_rtc_save() (hello.ok) sets Control_1 and the time together. */
+    if (!rtc_ctl_trusted(ctl) || !rtc_regs_to_unix(r, &t)) {
+        ESP_LOGI(TAG, "no stored time (%s, control_1=0x%02x): waiting for the network",
+                 ctl & RTC_STOP ? "stopped" : ctl & RTC_12_24 ? "12-hour mode" : "never set or lost", ctl);
         return;
     }
     const struct timeval tv = { .tv_sec = (time_t)t };
     settimeofday(&tv, NULL);
     s_restored = true;
-    ESP_LOGI(TAG, "time restored from the clock chip: %lld", (long long)t);
+    ESP_LOGI(TAG, "time restored from the clock chip: %lld (control_1=0x%02x)", (long long)t, ctl);
 }
 
 void board_rtc_save(void)
@@ -58,8 +61,9 @@ void board_rtc_save(void)
     uint8_t r[RTC_TIME_REGS], ctl = 0;
     if (rd(RTC_REG_CONTROL1, &ctl, 1) != ESP_OK) return;
     rtc_regs_from_unix((int64_t)tv.tv_sec, r);
-    /* halt, set, run: the chip restarts its second from 0 when STOP is cleared */
-    const uint8_t halted = ctl | RTC_STOP, running = ctl & (uint8_t)~RTC_STOP;
+    /* halt, set, run: the chip restarts its second from 0 when STOP is cleared; 24-hour time from the halt on (a
+     * chip left in 12-hour mode would count our hours as PM ones) */
+    const uint8_t halted = rtc_ctl_halted(ctl), running = rtc_ctl_running(ctl);
     if (wr(RTC_REG_CONTROL1, &halted, 1) != ESP_OK || wr(RTC_REG_SECONDS, r, sizeof(r)) != ESP_OK ||
         wr(RTC_REG_CONTROL1, &running, 1) != ESP_OK) {
         ESP_LOGW(TAG, "could not set the clock chip");
@@ -72,3 +76,24 @@ bool board_rtc_restored(void)
 {
     return s_restored;
 }
+
+#if CONFIG_YAY_DEV
+#include "board_rtc_dev.h"
+
+esp_err_t board_rtc_dev_read(uint8_t *ctl, uint8_t regs[RTC_TIME_REGS])
+{
+    if (!s_dev) return ESP_ERR_INVALID_STATE;
+    esp_err_t e = rd(RTC_REG_CONTROL1, ctl, 1);
+    return e == ESP_OK ? rd(RTC_REG_SECONDS, regs, RTC_TIME_REGS) : e;
+}
+
+esp_err_t board_rtc_dev_write(uint8_t ctl, const uint8_t regs[RTC_TIME_REGS])
+{
+    if (!s_dev) return ESP_ERR_INVALID_STATE;
+    const uint8_t halted = ctl | RTC_STOP;
+    esp_err_t e = wr(RTC_REG_CONTROL1, &halted, 1);
+    if (e == ESP_OK) e = wr(RTC_REG_SECONDS, regs, RTC_TIME_REGS);
+    if (e == ESP_OK) e = wr(RTC_REG_CONTROL1, &ctl, 1);
+    return e;
+}
+#endif

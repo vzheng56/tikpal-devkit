@@ -37,7 +37,7 @@ typedef enum {
     YK_TALK_EV_PARTIAL,  // `text`: the draft while held (stt.partial)
     YK_TALK_EV_HEARD,    // `text`, `lang`: what was heard (stt.final; "" = not heard)
     YK_TALK_EV_LINE,     // `line`, `text`, `lang`, `fix`: a sentence of the reply (its speech plays by itself)
-    YK_TALK_EV_END,      // `end`, `muted`, `credits`: the turn is over. YK_TALK_VOICE_CONSENT (两套部署 · 语音单独同意 V3):
+    YK_TALK_EV_END,      // `end`, `muted`, `credits`, `reset_at`: the turn is over. YK_TALK_VOICE_CONSENT (两套部署 · 语音单独同意 V3):
                          // the user's turn held for want of the account's voice consent: show YK_NOTICE_VOICE_CONSENT,
                          // try nothing again; a HEARD of the user's turn after it says the account has agreed since
     YK_TALK_EV_SETTING,  // `kind` ("volume", "brightness", "screen_off"), `value`: set by voice or from the phone, done
@@ -60,6 +60,9 @@ typedef struct {
     const char *kind;        // SETTING
     int value;               // SETTING: volume, brightness 0..10; seconds
     const yk_srv_msg_t *msg; // MESSAGE
+    const char *reset_at;    // END: when the account's points come back, the platform's resetAt as last said (this
+                             // turn's CREDITS_EXHAUSTED, else hello.ok's credits); "" not said. For YK_TALK_NO_CREDITS's
+                             // line: yk_notice_no_credits() (yaykit_ui) as yk_notice_show's override (点数周清, added)
 } yk_talk_event_t;
 
 /** All in yaykit_talk's task (5 KB of internal stack), in order: copy what you need and take board_lock() yourself to

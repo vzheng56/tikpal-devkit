@@ -605,6 +605,7 @@ esp_err_t yk_speak_init_cfg(const yk_speak_config_t *cfg) {
     S.volume = board_pref_volume();  // the device's shared volume (P10)
     S.st.rate = rate;
     S.st.block_ms = block_ms;
+    gpio_hold_dis(BOARD_PIN_PA_EN);  // a deep sleep's hold (board_sleep_prepare, yk_speak_sleep): else the pin stays low
     gpio_reset_pin(BOARD_PIN_PA_EN);
     gpio_set_direction(BOARD_PIN_PA_EN, GPIO_MODE_OUTPUT);
     pa(false);
@@ -829,7 +830,7 @@ esp_err_t yk_speak_chime(yk_chime_t kind) {
 }
 
 void yk_speak_sleep(void) {
-    if (!S.task) return;  // never configured: the pin is an input, its pull-down keeps the amplifier off
+    if (!S.task) return;  // never started: board_sleep_prepare() drives GPIO43 low and holds it all the same
     pa(false);
     gpio_hold_en(BOARD_PIN_PA_EN);
     gpio_deep_sleep_hold_en();  // digital pads keep their hold in deep sleep only with this

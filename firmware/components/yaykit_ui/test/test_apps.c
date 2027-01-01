@@ -708,6 +708,48 @@ static void test_pick(void) {
     CHECK(yk_catalog_find(&cat, "party-play") == &cat.app[2] && !yk_catalog_find(&cat, "nope") && !yk_catalog_find(NULL, "x"));
 }
 
+/** 项目总策划【定案 21:48】(Yay 0.3.3): a package kept on the device (flash or card) the catalog does not list is not on
+ *  the ring while there is a catalog (the card holds more than the store's 8; kept, not deleted); one it lists is, as
+ *  downloaded; one in a slot always; no catalog (never fetched, not read): what is on the device, as before. */
+static void test_ring_kept(void) {
+    yk_catalog_t cat = {.count = 8, .lang = "zh"};
+    for (int i = 0; i < 8; i++) {
+        snprintf(cat.app[i].slug, sizeof(cat.app[i].slug), "listed-%d", i);
+        snprintf(cat.app[i].name, sizeof(cat.app[i].name), "应用 %d", i);
+    }
+    const yk_apps_slot_t inst[] = {{"glow-ornament", 100}};  // in a slot, not listed: on the ring
+    const char *const kept[] = {"card-a", "listed-6", "card-b", "listed-2"};
+    yk_apps_item_t out[YK_APPS_MAX];
+    int n = yk_apps_pick_ring(inst, 1, kept, 4, &cat, out, YK_APPS_MAX);
+    CHECK(n == 5);
+    CHECK(!strcmp(out[0].slug, "glow-ornament") && out[0].installed);
+    CHECK(!strcmp(out[1].slug, "listed-6") && out[1].cached && !strcmp(out[1].name, "应用 6"));
+    CHECK(!strcmp(out[2].slug, "listed-2") && out[2].cached);
+    CHECK(!strcmp(out[3].slug, "listed-0") && !out[3].cached && !out[3].installed);  // then the catalog's
+    CHECK(!strcmp(out[4].slug, YK_APPS_MORE));
+    for (int i = 0; i < n; i++) CHECK(strcmp(out[i].slug, "card-a") && strcmp(out[i].slug, "card-b"));
+    // An empty catalog is a list too: the slot's and 「更多」
+    yk_catalog_t none = {.count = 0, .lang = "zh"};
+    n = yk_apps_pick_ring(inst, 1, kept, 4, &none, out, YK_APPS_MAX);
+    CHECK(n == 2 && !strcmp(out[0].slug, "glow-ornament") && !strcmp(out[1].slug, YK_APPS_MORE));
+    // No catalog: what is on the device, the card's too (no names), as before
+    n = yk_apps_pick_ring(inst, 1, kept, 4, NULL, out, YK_APPS_MAX);
+    CHECK(n == 5 && !strcmp(out[1].slug, "card-a") && out[1].cached && !out[1].name && !strcmp(out[3].slug, "card-b"));
+    // The one rule (yk_apps_listed): no list, every one; a list, only what it has
+    CHECK(yk_apps_listed(NULL, "card-a") && yk_apps_listed(&cat, "listed-3") && !yk_apps_listed(&cat, "card-a"));
+    CHECK(!yk_apps_listed(&none, "listed-3"));
+    // The list comes (no network, then the fetch): what is shown follows, no empty place, nothing twice, 「更多」 last
+    for (int round = 0; round < 2; round++) {
+        n = yk_apps_pick_ring(inst, 1, kept, 4, round ? &cat : NULL, out, YK_APPS_MAX);
+        CHECK(n >= 2 && n <= YK_APPS_MAX && !strcmp(out[n - 1].slug, YK_APPS_MORE));
+        for (int i = 0; i < n; i++) {
+            CHECK(out[i].slug && out[i].slug[0]);
+            for (int k = 0; k < i; k++) CHECK(strcmp(out[i].slug, out[k].slug));
+        }
+        CHECK(!strcmp(out[0].slug, "glow-ornament"));  // the slot's first, before and after
+    }
+}
+
 /** The ring with 「更多」 (app-ecosystem.md 4.5): at most 4 apps, those in a slot, then those in the package cache,
  *  then the catalog's; 「更多」, always, last. Apps only since 0.1.14 (system-pulldown.md 2): no 「设置」 (0.1.6 to 0.1.13
  *  put it after 「更多」, settings-u.md 5), so the 5-place ring again. */
@@ -860,6 +902,31 @@ static void test_catalog(void) {
         CHECK(yk_catalog_crc32(0, img + back.app[i].icon_offset, bytes) == back.app[i].icon_crc);
     }
     CHECK(back.app[1].icon_color == YK_SAGE);
+    // Every app in colour (B-038, Yay 0.3.3 fetches the store's ARGB8888 ones): eight of 16 KB fit in the region,
+    // mixed with nothing else, and read back whole (固件总策划 12-02: YK_CATALOG_MAX stays 8).
+    {
+        yk_catalog_t all = {.count = YK_CATALOG_MAX, .lang = "zh", .seq = 9};
+        const uint8_t *argbs[YK_CATALOG_MAX];
+        for (int i = 0; i < YK_CATALOG_MAX; i++) {
+            snprintf(all.app[i].slug, sizeof(all.app[i].slug), "app-%d", i);
+            snprintf(all.app[i].name, sizeof(all.app[i].name), "应用 %d", i);
+            snprintf(all.app[i].version, sizeof(all.app[i].version), "1.0.%d", i);
+            all.app[i].icon_format = YK_ICON_ARGB8888;
+            all.app[i].icon_sha[0] = (uint8_t)(i + 1);
+            argbs[i] = i % 2 ? argb : argb2;
+        }
+        static uint8_t img8[YK_CATALOG_REGION];
+        const size_t used8 = yk_catalog_encode(&all, argbs, img8, sizeof(img8));
+        CHECK(used8 == 4096 + YK_CATALOG_MAX * 128 + YK_CATALOG_MAX * 16384 && used8 <= YK_CATALOG_REGION);
+        yk_catalog_t b8;
+        CHECK(yk_catalog_decode_header(img8, &b8, &len, &crc) && yk_catalog_decode_table(img8 + YK_CATALOG_TABLE_AT, len, crc, &b8));
+        CHECK(b8.count == YK_CATALOG_MAX);
+        for (int i = 0; i < YK_CATALOG_MAX; i++) {
+            CHECK(b8.app[i].icon_format == YK_ICON_ARGB8888 && b8.app[i].icon_sha[0] == i + 1);
+            CHECK(!memcmp(img8 + b8.app[i].icon_offset, argbs[i], 16384));
+            CHECK(yk_catalog_crc32(0, img8 + b8.app[i].icon_offset, 16384) == b8.app[i].icon_crc);
+        }
+    }
     // The channel (10-24) in byte 116 of the entry: stable is 0, as every older catalog reads.
     for (int i = 0; i < 5; i++) CHECK(back.app[i].channel == YK_CHANNEL_STABLE && !img[YK_CATALOG_TABLE_AT + i * 128 + 116]);
     {
@@ -962,6 +1029,149 @@ static void test_icon(void) {
     yk_icon_rgb565a8(YK_ICON_NONE, argb, 0, 255, px);
     CHECK(alpha[0] == 0);
 #undef PX
+}
+
+/** 0.3.10 (用户 12-22): an icon given ready made (yk_apps_item_t.px) dims as the catalog's does; the circle of a place
+ *  whose icon is on its way: a step at a time, inside the disc and clear of the first character, its boxes small. */
+static void test_waiting(void) {
+    static uint8_t argb[16384], whole[YK_ICON_RGB565A8_BYTES], dim[YK_ICON_RGB565A8_BYTES];
+    for (int i = 0; i < 16384; i++) argb[i] = (uint8_t)(i * 31 + i / 64);
+    yk_icon_rgb565a8(YK_ICON_ARGB8888, argb, 0, 255, whole);
+    yk_icon_rgb565a8(YK_ICON_ARGB8888, argb, 0, YK_APPS_DIM_OPA, dim);
+    yk_icon_dim(whole, YK_APPS_DIM_OPA);
+    CHECK(!memcmp(whole, dim, sizeof(dim)));
+
+    // A step every YK_APPS_SPIN_MS, a turn in 1.2 s, no jump as the turn comes round
+    CHECK(YK_APPS_SPIN_MS >= 100 && 360 % YK_APPS_SPIN_STEP == 0);
+    CHECK(yk_apps_spin(0) == 0 && yk_apps_spin(99) == 0 && yk_apps_spin(100) == 30 && yk_apps_spin(1199) == 330);
+    for (uint32_t t = 0; t < 2400; t += 100) {
+        const int at = yk_apps_spin(t), next = yk_apps_spin(t + 100);
+        CHECK(at >= 0 && at < 360 && (at + YK_APPS_SPIN_STEP) % 360 == next);
+    }
+    // In the disc, round the first character (its em across, one step's room): neither touches the other
+    CHECK(YK_APPS_SPIN_R <= YK_RINGS_SAT_R - 8);
+    CHECK((YK_APPS_SPIN_R - YK_APPS_SPIN_W) * (YK_APPS_SPIN_R - YK_APPS_SPIN_W) >= 2 * (YK_RINGS_FIRST_PX / 2) * (YK_RINGS_FIRST_PX / 2));
+    // A quarter's box is no more than half the circle's each way (its two ends rounded): two of them, not the disc
+    CHECK(YK_APPS_SPIN_DEG <= 90);
+}
+
+// ---------------------------------------------------------------- a place's icon: catalog, fallback, first character
+
+static uint8_t src_cat[16384], src_fb[4096];
+static int src_reads, src_asks;
+static bool src_read_ok;
+static char src_asked[32];
+
+/** The catalog's pixels as yk_apps.c's catalog_px gives them: src_cat, or NULL when "broken on flash". */
+static const uint8_t *src_read(const yk_catalog_entry_t *e, void *ctx) {
+    (void)e;
+    CHECK(ctx == (void *)src_cat);  // read_ctx goes through
+    src_reads++;
+    return src_read_ok ? src_cat : NULL;
+}
+
+/** Yay's built-in icons, as ring_icon_builtin answers: party-play and breathe, nothing else. */
+static const uint8_t *src_fallback(const char *slug, uint32_t *color, void *ctx) {
+    CHECK(ctx == (void *)src_fb);  // fb_ctx goes through
+    CHECK(*color == YK_INK);       // set before it is asked
+    src_asks++;
+    snprintf(src_asked, sizeof(src_asked), "%s", slug);
+    if (!strcmp(slug, "party-play")) {
+        *color = 0xDF795D;
+        return src_fb;
+    }
+    if (!strcmp(slug, "breathe")) return src_fb;  // its colour not set: YK_INK
+    return NULL;
+}
+
+/** The ring before 0.3.3 (yk_apps_open's own lines then), for comparing with no fallback set. */
+static yk_apps_icon_from_t src_before(bool own, bool item_icon, const yk_catalog_entry_t *e, bool read_ok) {
+    if (own) return YK_APPS_ICON_OWN;
+    if (item_icon) return YK_APPS_ICON_ITEM;
+    if (e && e->icon_format != YK_ICON_NONE && read_ok) return YK_APPS_ICON_CATALOG;
+    return YK_APPS_ICON_FIRST;
+}
+
+static yk_apps_icon_from_t src_pick(const char *slug, bool own, bool item_icon, const yk_catalog_entry_t *e,
+                                    yk_apps_icon_fallback_t fb, yk_apps_icon_px_t *px) {
+    src_reads = src_asks = 0;
+    src_asked[0] = 0;
+    return yk_apps_icon_source(slug, own, item_icon, e, src_read, src_cat, fb, src_fb, px);
+}
+
+static void test_icon_source(void) {
+    yk_catalog_entry_t a8 = {.slug = "party-play", .icon_format = YK_ICON_A8, .icon_color = 0x9FB38C};
+    yk_catalog_entry_t argb = {.slug = "party-play", .icon_format = YK_ICON_ARGB8888};
+    yk_catalog_entry_t none = {.slug = "party-play", .icon_format = YK_ICON_NONE};
+    yk_apps_icon_px_t px;
+
+    // In the catalog: the catalog's, in its format and colour; the fallback never asked.
+    src_read_ok = true;
+    CHECK(src_pick("party-play", false, false, &a8, src_fallback, &px) == YK_APPS_ICON_CATALOG);
+    CHECK(px.px == src_cat && px.format == YK_ICON_A8 && px.color == 0x9FB38C);
+    CHECK(src_reads == 1 && src_asks == 0);
+    CHECK(src_pick("party-play", false, false, &argb, src_fallback, &px) == YK_APPS_ICON_CATALOG);
+    CHECK(px.px == src_cat && px.format == YK_ICON_ARGB8888 && src_asks == 0);
+
+    // Not in the catalog (or no catalog): the fallback's, A8 in its colour; the catalog not read.
+    CHECK(src_pick("party-play", false, false, NULL, src_fallback, &px) == YK_APPS_ICON_FALLBACK);
+    CHECK(px.px == src_fb && px.format == YK_ICON_A8 && px.color == 0xDF795D);
+    CHECK(src_reads == 0 && src_asks == 1 && !strcmp(src_asked, "party-play"));
+    // ... in the catalog without an icon: not read, the fallback asked.
+    CHECK(src_pick("party-play", false, false, &none, src_fallback, &px) == YK_APPS_ICON_FALLBACK);
+    CHECK(src_reads == 0 && src_asks == 1 && px.px == src_fb);
+    // ... its icon broken on flash (or no memory to read it): read once, then the fallback.
+    src_read_ok = false;
+    CHECK(src_pick("party-play", false, false, &a8, src_fallback, &px) == YK_APPS_ICON_FALLBACK);
+    CHECK(src_reads == 1 && src_asks == 1 && px.px == src_fb && px.color == 0xDF795D);
+    src_read_ok = true;
+    // A fallback that gives no colour: drawn in the ink colour.
+    CHECK(src_pick("breathe", false, false, NULL, src_fallback, &px) == YK_APPS_ICON_FALLBACK);
+    CHECK(px.px == src_fb && px.color == YK_INK);
+
+    // The fallback has none (not built in): the first character, nothing left in *px.
+    CHECK(src_pick("pomodoro", false, false, NULL, src_fallback, &px) == YK_APPS_ICON_FIRST);
+    CHECK(src_asks == 1 && !strcmp(src_asked, "pomodoro"));
+    CHECK(px.px == NULL && px.format == YK_ICON_NONE && px.color == 0);
+    // No slug: nothing to ask for.
+    CHECK(src_pick("", false, false, NULL, src_fallback, &px) == YK_APPS_ICON_FIRST && src_asks == 0);
+    CHECK(src_pick(NULL, false, false, NULL, src_fallback, &px) == YK_APPS_ICON_FIRST && src_asks == 0);
+
+    // The item's own icon, 「更多」 and 「设置」: neither the catalog nor the fallback asked.
+    CHECK(src_pick("party-play", false, true, &a8, src_fallback, &px) == YK_APPS_ICON_ITEM);
+    CHECK(src_reads == 0 && src_asks == 0 && px.px == NULL);
+    CHECK(src_pick(YK_APPS_MORE, true, false, NULL, src_fallback, &px) == YK_APPS_ICON_OWN);
+    CHECK(src_pick(YK_APPS_SETTINGS, true, true, NULL, src_fallback, &px) == YK_APPS_ICON_OWN);
+    CHECK(src_reads == 0 && src_asks == 0);
+
+    // No fallback set (every extension): the ring before 0.3.3 in every case, the catalog read as often as then.
+    const yk_catalog_entry_t *entries[] = {NULL, &a8, &argb, &none};
+    int cases = 0, same = 0;
+    for (int own = 0; own < 2; own++)
+        for (int item = 0; item < 2; item++)
+            for (int k = 0; k < 4; k++)
+                for (int ok = 0; ok < 2; ok++) {
+                    src_read_ok = ok;
+                    const yk_apps_icon_from_t got = src_pick("party-play", own, item, entries[k], NULL, &px);
+                    const bool read = !own && !item && entries[k] && entries[k]->icon_format != YK_ICON_NONE;
+                    cases++;
+                    same += got == src_before(own, item, entries[k], ok) && src_reads == (read ? 1 : 0) &&
+                            (got == YK_APPS_ICON_CATALOG ? px.px == src_cat : px.px == NULL);
+                }
+    CHECK(cases == 32 && same == cases);
+    src_read_ok = true;
+    // ... and no read function either (the ring without a catalog): the first character.
+    CHECK(yk_apps_icon_source("party-play", false, false, &a8, NULL, NULL, NULL, NULL, &px) == YK_APPS_ICON_FIRST);
+
+    // The fallback's A8 becomes the ring's icon as the catalog's does: its colour, dimmed when not on the device.
+    static uint8_t out[YK_ICON_RGB565A8_BYTES];
+    memset(src_fb, 0, sizeof(src_fb));
+    src_fb[0] = 255;
+    CHECK(src_pick("party-play", false, false, NULL, src_fallback, &px) == YK_APPS_ICON_FALLBACK);
+    yk_icon_rgb565a8(px.format, px.px, px.color, 255, out);
+    CHECK((uint16_t)(out[0] | (out[1] << 8)) == to565(0xDF795D) && out[2 * 4096] == 255 && out[2 * 4096 + 1] == 0);
+    yk_icon_rgb565a8(px.format, px.px, px.color, YK_APPS_DIM_OPA, out);
+    CHECK(out[2 * 4096] == YK_APPS_DIM_OPA);
 }
 
 static void test_hint_geometry(void) {
@@ -1183,10 +1393,13 @@ int main(void) {
     test_phone_mark();
     test_pick();
     test_pick_ring();
+    test_ring_kept();
     test_text();
     test_ask_text();
     test_catalog();
     test_icon();
+    test_waiting();
+    test_icon_source();
     test_hint_geometry();
     test_hint_key_angle();
     test_hint_rules();

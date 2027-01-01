@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"  // host tests say theirs with -D
+#endif
+
 #define YK_PROTO_FRAME_VERSION 1
 #define YK_PROTO_STREAM_MIC 1
 #define YK_PROTO_STREAM_TTS 2
@@ -36,8 +40,14 @@ typedef struct {
 } yk_proto_saver_t;
 
 #define YK_PROTO_SAVER_IMAGE_MAX 98304  // a screensaver image's bytes at most (SCREENSAVER_IMAGE_MAX_BYTES)
-/** "default-01".."default-99" (the catalog's) or a UUID's 8-4-4-4-12 hex digits (a photo's). */
+/** What goes up (hello, prefs, action.done: strict): "default-01".."default-99" (the catalog's) or a UUID as z.uuid() takes
+ *  it (a photo's): 8-4-4-4-12 hex digits, the version 1–8 and the variant 10xx, or the nil or the max UUID. Yay 0.3.2;
+ *  any 8-4-4-4-12 before (0.3.0/0.3.1 sent photo face ids without the bits, refused by the contract until #3261). */
 bool yk_proto_saver_image_ok(const char *id);
+/** What comes down (screensaver.set's image: wide, as the contract's screensaverImageId since #3261, z.guid()): the
+ *  catalog's, or any 8-4-4-4-12 hex digits (an old firmware's photo id sent back as the platform kept it). The firmware
+ *  keeps and says it mended (Yay: yay_saver_id_take). */
+bool yk_proto_saver_image_in(const char *id);
 
 /** Who Yay's home screen shows now, as it checked it (the contract's deviceBuddy): the buddy, and the sha256 of the pack it
  *  uses; sha256 NULL for Pip, who is built in. */
@@ -46,6 +56,8 @@ typedef struct {
     const char *sha256;
     const char *own_id;  // Yay 0.3, buddy.own: which buddy made from a photo, with id "own"; NULL none
     const char *name;    // Yay 0.3, buddy.name: the name it shows, as buddy.set gave it; NULL its own
+    const char *half;    // Yay 0.3.5, buddy.half: the sha256 of the 半身照 it keeps, checked, while it is this ownId's and
+                         // this pack's; NULL none yet
 } yk_proto_buddy_t;
 
 #define YK_PROTO_BUDDY_PACK_MAX 651264      // a pack's bytes at most: a slot's (OWN_BUDDY_PACK_MAX_BYTES; Yay 0.3)
@@ -115,6 +127,11 @@ typedef struct {
     // Yay with the onboarding cap (docs/delivery/2026-11-06-登录与开箱.md 5.3): where its first setup is, 1..255; 0: left out.
     int onboarding_step;
     bool onboarding_finished;
+    // hello.onboarding's walk (device.ts helloMessage.onboarding, onboarding.ts helloOnboarding and ONBOARDING_WALKS): the
+    // order this firmware walks its first setup in, ^[a-z][a-z0-9_]{0,15}$ (新开箱's has the update last, so that the
+    // platform does not take the run for finished before it). NULL left out: ONBOARDING_ORDER, every Yay before 0.3.9's
+    // 新开箱. Only with onboarding_step.
+    const char *onboarding_walk;
     // 两套部署 (device.ts helloMessage.region): the deployment the device was activated with, yk_region_name(), global's
     // too; NULL left out, as every firmware with CONFIG_YK_REGIONS off. The platform closes a session of another
     // region with 1008 "other region".
@@ -177,8 +194,40 @@ bool yk_proto_time_ms(const char *iso, int64_t *unix_ms);
 // and addresses up to YK_PROTO_BUDDY_URL_MAX; and buddy.set's `name`. `face` is the face's to list.
 #define YK_PROTO_CAP_BUDDY_OWN "buddy.own"
 #define YK_PROTO_CAP_BUDDY_NAME "buddy.name"
+// Yay 0.3.5 (电子吧唧两种样子 3.3): buddy.set's `half` with a buddy made from a photo (its 半身照, BUDDY_HALF_SIDE square,
+// and the closed-eye patch for a blink on the BUDDY_HALF_GRID), and prefs.buddy's `half`.
+#define YK_PROTO_CAP_BUDDY_HALF "buddy.half"
+#define YK_PROTO_BUDDY_HALF_SIDE 466           // BUDDY_HALF_SIDE
+#define YK_PROTO_BUDDY_HALF_BLINK_MAX 16384    // BUDDY_HALF_BLINK_MAX_BYTES
+#define YK_PROTO_BUDDY_HALF_GRID 16            // BUDDY_HALF_GRID
+// R-001 (半身和 1.5 合并 开发文档 1, 2.5): buddy.set's half.poses (listening, speaking, greet: each {image, blink?}, all cut
+// by the one chest-up square as half.image) and half.mouth (slight, open: speaking's mouths, patches on the grid). Only to
+// a Yay listing it; one before keeps half.image and half.blink alone.
+#define YK_PROTO_CAP_BUDDY_HALF_POSES "buddy.half.poses"
+#define YK_PROTO_BUDDY_HALF_POSE_MAX 65536       // a pose's picture (开发文档 2.4)
+#define YK_PROTO_BUDDY_HALF_POSE_BLINK_MAX 8192  // ... its closed-eye patch
+#define YK_PROTO_BUDDY_HALF_MOUTH_MAX 8192       // a mouth
+/** half.poses' pictures in yk_srv_msg_t.half_more: [pose] its picture, [YK_PROTO_HALF_POSES + pose] its patch, then the
+ *  mouths [2 × YK_PROTO_HALF_POSES + m] (slight, open). */
+enum { YK_PROTO_HALF_LISTENING, YK_PROTO_HALF_SPEAKING, YK_PROTO_HALF_GREET, YK_PROTO_HALF_POSES };
+enum { YK_PROTO_HALF_MOUTH_SLIGHT, YK_PROTO_HALF_MOUTH_OPEN, YK_PROTO_HALF_MOUTHS };
+#define YK_PROTO_HALF_MORE (2 * YK_PROTO_HALF_POSES + YK_PROTO_HALF_MOUTHS)
+typedef struct {
+    char *url;            // owned; NULL none
+    char sha256[65];
+    uint32_t size;
+    uint16_t x, y, w, h;  // a patch's or a mouth's box (on the grid, within the picture); 0 for a picture
+} yk_proto_half_file_t;
 /** Yay 0.3's: `face` (face.set, prefs.face; face.ts). Without it the server sends screensaver.set as before. */
 #define YK_PROTO_CAP_FACE "face"
+/** 点了直接装 (Yay 0.3.8; device.ts DEVICE_CAPS install.direct): app.install's `direct` (yk_srv_msg_t.direct), no page
+ *  asking first. Only Yay lists it; the platform sends `direct` to none other. */
+#define YK_PROTO_CAP_INSTALL_DIRECT "install.direct"
+/** 钥匙作废名单 (Yay 0.3.9, #3997): hello.ok's revokedKeys, the keys whose images the device installs no more
+ *  (yaykit_install's yk_install_keys_off_take). Only Yay lists it, so the platform can count the round screens that do. */
+#define YK_PROTO_CAP_KEY_OFF "key_off"
+/** ... at most this many ids taken from one hello.ok (YK_INSTALL_KEYS_OFF_MAX), each 16 lowercase hex characters. */
+#define YK_PROTO_KEY_OFF_MAX 8
 
 /** listen.start's record.room (Yay with the record cap): recordings that still fit on the device now, 0 full (the
  *  platform then answers 「存满了，有网腾出来再录」 rather than send record.start), -1 a card in. The builder takes
@@ -251,6 +300,8 @@ char *yk_proto_action_done_value(const char *id, bool ok, const char *error, int
 char *yk_proto_action_done_saver(const char *id, bool ok, const char *error, int value, const yk_proto_saver_t *saver);
 /** action.done with who Yay shows after it, done or not (`buddy` NULL: none): buddy.set's. */
 char *yk_proto_action_done_buddy(const char *id, bool ok, const char *error, const yk_proto_buddy_t *buddy);
+/** ... with its `kind` too (Yay 0.3.5: buddy.set answered a second time, its half that does not decode: BAD_IMAGE). */
+char *yk_proto_action_done_buddy_kind(const char *id, bool ok, const char *error, const char *kind, const yk_proto_buddy_t *buddy);
 /** action.done with the face Yay uses after it, done or not (`face` NULL: none): face.set's (Yay 0.3). */
 char *yk_proto_action_done_face(const char *id, bool ok, const char *error, const yk_proto_face_t *face);
 /** prefs: the settings changed on the device itself. */
@@ -394,6 +445,7 @@ typedef enum {
     YK_ACT_FACE_SET,
 } yk_act_kind_t;
 
+
 /** What an `error` held the turn for want of, when the platform says (device.ts error.consent; 两套部署 · 语音单独同意,
  *  consent.ts VOICE_CONSENT_GATES, #2740; read as device-api.ts readRefusalConsent reads it, #2778). Only added to. NONE:
  *  not said, a value this firmware does not know, or with a code but OPERATION_NOT_ALLOWED: all as none. Only a side that
@@ -443,6 +495,13 @@ typedef struct {
     // the one kept), 0 or 1; the platform's opaque mark of whose it is ("" left out, or not one: the check is skipped).
     int8_t offline_notes;
     char binding[65];
+    // hello.ok idleRules (Yay 0.3.5, docs/delivery/2026-12-08-熄屏统一和深睡间隔.md 4): 0..255 as told; left out, or not
+    // one (not a whole number in 0..255): 0, the rules before, never the hello.ok with it. Yay keeps 1 or 0 of it.
+    uint8_t idle_rules;
+    // hello.ok doze (R-022 深睡定时醒 in 0.3.5's release, #3714; BOSS-2 12-11): 1 on, 0 off, both kept in Yay's NVS; -1 left
+    // out or not a boolean (Yay keeps what it has), never the hello.ok with it. The platform says true only to an account
+    // its DOZE_WAKE switch is on for and on its list.
+    int8_t doze;
     // offline.digest: its id (a UUID), what it made, its line in `text`
     char digest_id[37];
     int digest_total, digest_notes, digest_reminders, digest_untimed;
@@ -476,8 +535,22 @@ typedef struct {
     char own_id[YK_PROTO_OWN_ID_MAX + 1];       // buddy.set with `own`: which one; "" otherwise
     char buddy_name[YK_PROTO_BUDDY_NAME_MAX + 1];  // buddy.set's `name`; "" its own
     int try_seconds;                   // buddy.set's `trySeconds` (3..30, with `own`); 0 not a try
+    // buddy.set's `half` (Yay 0.3.5, buddy.half: only with `own`, never with trySeconds): the 半身照 (its bytes at most
+    // YK_PROTO_SAVER_IMAGE_MAX) and the closed-eye patch (at most YK_PROTO_BUDDY_HALF_BLINK_MAX, its box on the grid
+    // within the picture); the urls owned, NULL none
+    char *half_url;
+    char half_sha256[65];
+    uint32_t half_size;
+    char *half_blink_url;
+    char half_blink_sha256[65];
+    uint32_t half_blink_size;
+    uint16_t half_x, half_y, half_w, half_h;
+    // ... and half.poses, half.mouth (R-001, buddy.half.poses): as YK_PROTO_HALF_MORE says; url NULL none (owned)
+    yk_proto_half_file_t half_more[YK_PROTO_HALF_MORE];
     char *signature;                   // app.install (owned)
     char replace[32];
+    bool direct;                       // app.install's `direct` (install.direct): true, at once; false left out (asked
+                                       // first). Anything but true there is not an app.install the contract takes.
     // volume.set, brightness.set: exactly one of level (0..10; -1 when not given), step (-3..3, 0 when not given)
     // and, for volume, mute (1 mute, 0 back from mute, -1 when not given). brightness "auto" reads as level -1 and
     // no step: there is no light sensor, it is answered UNSUPPORTED.
@@ -538,6 +611,11 @@ typedef struct {
     // FE_DEFAULT, never the hello.ok with it); fe.set's, always given. Nothing in every other message.
     bool fe_given;
     yk_proto_fe_t fe;
+    // 钥匙作废名单 (Yay 0.3.9): hello.ok's revokedKeys, in their order, the ones that are key ids (^[0-9a-f]{16}$) and the
+    // first YK_PROTO_KEY_OFF_MAX of them; one that is not one is left out, never the list or the hello.ok with it. 0: none
+    // (left out, empty, or no list). Nothing in every other message.
+    uint8_t key_off_count;
+    char key_off[YK_PROTO_KEY_OFF_MAX][17];
 } yk_srv_msg_t;
 
 /** Reads one text frame. Returns its type, YK_SRV_INVALID when it is not a valid server message (out is then

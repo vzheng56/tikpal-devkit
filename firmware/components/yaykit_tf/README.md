@@ -24,7 +24,7 @@
 
 `sys_include/` 和「只有系统」那几个文件只在 `CONFIG_YK_TF_SYSTEM=y` 时编（Yay 0.1.19 开发文档 6.1 第 3 步）。Yay 和 `shared-test` 在 `sdkconfig.defaults` 里打开它，在自己 `main/CMakeLists.txt` 的 `PRIV_INCLUDE_DIRS` 里加 `sys_include/`；别的固件不开，开发包里也没有（`yaykit/scripts/devkit-check.ts` 的 `EXCLUDE`）。
 
-不开它也照旧做的：每次开机第一次挂卡先清 `.tikpal/apps`、`.tikpal/buddy`（谁先写卡都要先清，晚清可能放掉已经归别人的簇）；`yk_tf_space()` 算占用；深睡前停卡（`yaykit_app` 的 `yk_app_power.c` 弱引用 `yk_tf_card_suspend()`，`test/run.sh` 核两边的名字对得上）。
+不开它也照旧做的：每次开机第一次挂卡先清 `.tikpal/apps`、`.tikpal/buddy`、`.tikpal/icon`、`.tikpal/a8`（0.3.4 起；谁先写卡都要先清，晚清可能放掉已经归别人的簇）；`yk_tf_space()` 算占用；深睡前停卡（`yaykit_app` 的 `yk_app_power.c` 弱引用 `yk_tf_card_suspend()`，`test/run.sh` 核两边的名字对得上）。
 
 ## 共享文件夹（0.1.19 起，`include/yk_folder.h`）
 
@@ -109,9 +109,19 @@
 
 **写者互斥：** 同一时间只有一个写者，清理也算一个。后来的直接回 `YK_TF_PKG_BUSY`，不等：一次写可能要几十秒。
 
-**挂载后先清理：** 每次开机第一次挂载时，`yk_tf_acquire()` 先把 `.tikpal/apps`、`.tikpal/buddy` 清一遍，再让别的写。断电留下的孤儿如果等到别的文件分配了簇才清，可能伤到那些簇。
+**挂载后先清理：** 每次开机第一次挂载时，`yk_tf_acquire()` 先把 `.tikpal/apps`、`.tikpal/buddy`、`.tikpal/icon`、`.tikpal/a8` 清一遍，再让别的写。`.tikpal/icon`（`YK_TF_SYS_ICON`，Yay 0.3.4 起）放这台上有的应用（位置里的、卡上有包的）的彩色图标，ARGB8888 原图带 sha256；`.tikpal/a8`（`YK_TF_SYS_ICON_A8`）放它们的单色图标，平台给的 A8 原图（4 KB）带 sha256。都跟形象图包一样先写 `.PRT` 再改名、每个最多两份，只给 Yay 没网时的「我的应用」用。断电留下的孤儿如果等到别的文件分配了簇才清，可能伤到那些簇。
 
 NVS 小索引（`yk_tf` 命名空间，只有系统）每个 slug 记最后存的一份，给应用环不挂卡时看。错了只是未命中，`yk_tf_sys_pkg_index_build()` 从卡上重建。
+
+- **上限 `YK_TF_PKG_INDEX_MAX` 是 32 个 slug**（Yay 0.3.8 起，统管 12-17 定：出厂卡上预装应用包。0.3.7 及以前是 16）。
+- 卡上的 slug 比这多时，按目录列出的顺序记前 32 个。剩下的还在卡上，但不从卡上给（应用环、「我的应用」不列，装的时候也不先从卡上装），等那 32 个里走了一个才补上。
+- **存放**：存在键 `pkg3` 里，格式 3，6,924 字节（Yay 0.3.9 起，每条多记一个字节 `caps`，见下）。
+- **旧的键**：`pkg` 是 0.3.7 及以前的 16 个（格式 1，3,404 字节），`pkg2` 是 0.3.8 的 32 个（格式 2，6,796 字节，没有 caps）。新版不读也不写它们，写回旧版的圆屏读到的还是它自己那份。升到 0.3.9 的第一次开机读不到 `pkg3`，按下面「读不出时」从卡上重建。
+- **caps（Yay 0.3.9）**：包头第 224 字节，记这个应用的 app.json 声明了什么、没网时要看的：`YK_TF_CAPS_KNOWN`（这个字节有数）、`YK_TF_CAPS_VOICE`（声明了 `voice.session`，要联网对话）。以前的包头这里都是 0，老固件读的时候跳过（CRC 本来就算整块），所以包格式还是 1。出厂包（`scripts/factory-pack.ts`）照每个应用 release 的 app.json 写；/prepare 存的、老固件存的是 0，就是不知道。还没加到账户的圆屏，应用环只列 caps 已知、而且没有 voice.session 的，不知道的不列（宁可少列）。位置 2、3 上的应用（0.3.10 起，`yay_store_solo_slot_ok`）：caps 说有 voice.session 的不列；合同里有自己语音会话的两个（翻译、口语陪练，`VOICE_MODE_OWNERS`）不管 caps 知不知道都不列；其余照列。
+- **读不出时**：开机读不出的情况有三种：新机（卡是出厂带着应用来的）、刚升到换了索引格式的版本（0.3.8、0.3.9）、索引坏了。这时 Yay 不等卡借给电脑再还回来，分两步从卡上重建：
+  1. 开机后，后台读「我的应用」图标那一趟先挂卡，在内存里重建（`yay_tf_index_heal()`）。不用网，没网时「我的应用」也列得出卡上的应用。
+  2. 0.3.10 起，建好以后由主循环存进 NVS（`yay_tf_index_keep()`）：主页闲着、没在录音、没有 HTTPS 的时候写，不等网络。图标那一趟的栈在 PSRAM，不能写闪存，所以不在那里存。写失败每次开机最多试三回；还不行，等第一次拿到准备列表时再重建、再存（`yay_tf_index_check()`）。
+     0.3.10 以前只在拿到准备列表（要联网、息屏五分钟、电够、离上一轮满 24 小时）或者卡上存进新包时才写。一直没轮到的机器，每次开机都读不出索引（0.3.10 第一轮真机）。
 
 ## 出厂资料（0.1.19 起，系统那一半）
 

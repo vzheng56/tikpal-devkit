@@ -28,6 +28,19 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: Check catalog reads in the exported kit
+        shell: bash
+        working-directory: firmware/components/yaykit_ui/test
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          trap 'rm -rf "$out"' EXIT
+          words=../../yaykit_strings
+          cc -std=gnu11 -Wall -Wextra -Werror -O1 -I.. -I../include -I../generated -Istub_catalog -Istub \
+            -I"$words/include" -I"$words/generated" -I"$words/test" \
+            test_catalog_io.c ../yk_catalog.c ../yk_apps_logic.c ../yk_ui_logic.c ../yk_accent.c \
+            "$words/yk_words.c" "$words/generated/yk_strings.c" -lm -o "$out/test_catalog_io"
+          "$out/test_catalog_io"
       - name: Release build of firmware/_template, its hash
         shell: bash
         run: |

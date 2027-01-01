@@ -5,6 +5,7 @@
 #include <stdbool.h>
 
 #include "yaykit_app.h"
+#include "yk_app_idle_logic.h"
 
 /** From yk_app_start(). `active`: an extension in a slot (Yay has its own ring; the recovery has nowhere to go):
  *  the double click opens the ring and a hold may ask. Otherwise the key only goes on to the app's yk_app_on_key.
@@ -23,6 +24,9 @@ bool yk_app_ring_has_code(void);
 void yk_app_ring_show_code(void);
 /** yk_app_ready(): the app's screen is up; in an extension, the system pull-down's top edge is made (yk_app_sheet.c). */
 void yk_app_ring_ready(void);
+/** Leaving for Yay on the idle's way (yk_app_idle.c), `on`: the key is ours and does nothing, as the ring's own way out
+ *  takes it; off again when it could not leave. Any task. */
+void yk_app_ring_leaving(bool on);
 /** Going for good (the battery's sleep, yk_app_power.c): from now on the key does nothing, in the app or here. The ring
  *  and 「回到主屏幕说？」 are closed by the caller, under the board lock (yk_apps_close, yk_apps_ask_close). */
 void yk_app_ring_quit(void);
@@ -86,3 +90,31 @@ void yk_app_power_start(void);
 void yk_app_power_ready(void);
 /** `yay power ...` in an extension (development builds). */
 int yk_app_power_dev(int argc, char **argv);
+
+// ---------------------------------------------------------------- the screen and back to Yay (yk_app_idle.c, 熄屏全系统统一 2)
+
+/** yk_app_ready(): in an extension with a display, the framework darkens the screen and goes back to Yay from now on. */
+void yk_app_idle_ready(void);
+/** yk_app_input() and every key: a use. */
+void yk_app_idle_input(void);
+/** Leaving did not happen (yaykit_app.c left(), and the idle's own way home): a press going on is over, and going home
+ *  (if it was that) is asked again after a backoff; a key wakes it meanwhile. Any task. */
+void yk_app_idle_leave_failed(void);
+/** Every key event, first (yk_app_ring.c's key()): what to do with it while the framework has the screen dark
+ *  (yk_dark_key). YK_DARK_HELD_WAKE: route the held DOWN (`*down_ms` its at_ms) first, then this one. */
+yk_dark_do_t yk_app_idle_key(const yk_key_event_t *ev, int64_t *down_ms);
+/** `yay idle [off|on|home [s]]` in an extension (development builds). */
+int yk_app_idle_dev(int argc, char **argv);
+/** yaykit_app.c: yk_app_config_t.own_screen. */
+bool yk_app_own_screen(void);
+/** yk_app_ring.c: the app ring, 「回到主屏幕说？」, the 应用码 shown full screen or the folders' question is up (the
+ *  system pull-down is not: yk_app_sheet_is_open). */
+bool yk_app_ring_system_up(void);
+/** yk_app_power.c: the battery's last reading's USB (false when nothing was read yet: then *usb is left alone). */
+bool yk_app_power_usb(bool *usb);
+/** yk_app_power.c: the battery's sleep is under way. */
+bool yk_app_power_sleeping(void);
+/** yk_app_power.c: the app keeps the screen on, or the ring's 应用码 does (yk_keep_on). */
+bool yk_app_keep_on_now(void);
+/** yk_app_power.c: yk_pref/idle_rules is BOARD_IDLE_RULES_035 (read with the settings, at each look at the battery). */
+bool yk_app_idle_rules(void);

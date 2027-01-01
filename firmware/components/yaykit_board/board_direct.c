@@ -7,13 +7,16 @@
 #include <string.h>
 
 #include "board.h"
+#include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
 #include "lvgl.h"
 
 static const char *TAG = "board_direct";
 
-static bool s_on;
+/* In PSRAM where the firmware allows it: the main firmware links this file since 0.3.4 (「我的应用」, B-043), and its
+ * internal RAM stays as it was. */
+EXT_RAM_BSS_ATTR static bool s_on;
 
 bool board_direct_active(void)
 {
@@ -90,4 +93,42 @@ esp_err_t board_direct_blit(const void *src, int stride, int x, int y, int w, in
         err = esp_lv_adapter_dummy_draw_blit(disp, x, y + row, x + w, y + row + n, dst, row + n >= h);
     }
     return err;
+}
+
+esp_err_t board_direct_halves(uint8_t *half[2], size_t *bytes)
+{
+    if (!s_on) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    lv_display_t *disp = lv_display_get_default();
+    lv_draw_buf_t *band = disp ? lv_display_get_buf_active(disp) : NULL;
+    if (!band || !band->data) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const size_t h = (band->data_size / 2) & ~(size_t)15;  /* as board_direct_blit halves it */
+    half[0] = band->data;
+    half[1] = band->data + h;
+    *bytes = h;
+    return ESP_OK;
+}
+
+esp_err_t board_direct_send(int k, int x, int y, int w, int h, bool wait)
+{
+    if (!s_on) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if ((k & ~1) || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > BOARD_LCD_H_RES || y + h > BOARD_LCD_V_RES ||
+        (x | y | w | h) & 1) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t *half[2];
+    size_t bytes;
+    const esp_err_t err = board_direct_halves(half, &bytes);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if ((size_t)w * h * 2 > bytes) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return esp_lv_adapter_dummy_draw_blit(lv_display_get_default(), x, y, x + w, y + h, half[k], wait);
 }

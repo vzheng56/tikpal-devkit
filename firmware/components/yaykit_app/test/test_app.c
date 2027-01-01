@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../yk_app_idle_logic.h"
 #include "../yk_app_logic.h"
 #include "yk_app_power.h"
 #include "yk_app_recovery.h"
@@ -156,6 +157,18 @@ static void test_names(void) {
           !strcmp(yk_app_table_name("recording-card", true), "Recording Card"));
     CHECK(!strcmp(yk_app_table_name("party-play", true), "Party Play") && !strcmp(yk_app_table_name("party-play", false), "聚会玩"));
     CHECK(!yk_app_table_name("weather-pal", false) && !yk_app_table_name("weather-pal", true) && !yk_app_table_name(NULL, true));
+    // The store's apps (B-050, 12-08): the 9 a CN device showed as slugs (on the card, in a slot), in either language.
+    static const char *const STORE[][3] = {
+        {"night-light", "小夜灯", "Night Light"}, {"glow-ornament", "摆件", "Glow Ornaments"}, {"muyu", "敲木鱼", "Wooden Fish"},
+        {"pixel-pulse", "像素悸动", "Pixel Pulse"}, {"pomodoro", "番茄钟", "Pomodoro"}, {"seal-maze", "海豹回家", "Seal Home"},
+        {"bedtime-stories", "晚安故事", "Bedtime Stories"}, {"pixel-keep", "像素守城", "Pixel Keep"},
+        {"ambience", "环境音", "Ambience"},
+    };
+    for (size_t i = 0; i < sizeof(STORE) / sizeof(STORE[0]); i++)
+        CHECK(!strcmp(yk_app_table_name(STORE[i][0], false), STORE[i][1]) &&
+              !strcmp(yk_app_table_name(STORE[i][0], true), STORE[i][2]) &&
+              !strcmp(yk_app_label(STORE[i][0], NULL, false), STORE[i][1]));
+    CHECK(!strcmp(yk_app_display_name("selfie"), "自拍屏") && !strcmp(yk_app_table_name("breathe", true), "Breathe Easy"));
     // On screen: the store's name, else the table's, else the slug, in either language.
     CHECK(!strcmp(yk_app_label("recording-card", "录音卡片", false), "录音卡片"));          // the catalog has it
     CHECK(!strcmp(yk_app_label("recording-card", "Voice Notes", true), "Voice Notes"));
@@ -1147,6 +1160,354 @@ static void test_dtap(void) {
     CHECK(YK_DTAP_MS == 450 && YK_DTAP_PX == 40 && YK_DTAP_SECOND_MS == 1500);
 }
 
+// ---------------------------------------------------------------- 熄屏全系统统一 2: the framework's screen, back to Yay
+
+/** A tick's inputs: on the battery, the rules on, 30 s screen-off, nothing touched since `touch_idle_ms`. */
+static yk_idle_in_t idle_in(int64_t now, int64_t touch_idle_ms) {
+    return (yk_idle_in_t){.now_ms = now, .touch_idle_ms = touch_idle_ms, .screen_off_s = 30, .usb_known = true,
+                          .usb = false, .rules = true, .panel_asleep = false};
+}
+
+/** Ticks every 100 ms from `from` to `to` (touch idle growing with it from `touched`); returns the first act that is not
+ *  NONE (its time in *at), or NONE. `asleep_after_off`: the panel goes to sleep once dark, as the fade ends. */
+static yk_idle_out_t idle_run(yk_idle_t *s, yk_idle_in_t base, int64_t from, int64_t to, int64_t touched, int64_t *at) {
+    for (int64_t t = from; t <= to; t += YK_IDLE_TICK_MS) {
+        base.now_ms = t;
+        base.touch_idle_ms = t - touched;
+        base.panel_asleep = !s->lit;
+        const yk_idle_out_t o = yk_idle_tick(s, &base);
+        if (o.act != YK_IDLE_NONE) {
+            if (at) *at = t;
+            return o;
+        }
+    }
+    return (yk_idle_out_t){.act = YK_IDLE_NONE, .why = ""};
+}
+
+static void test_idle(void) {
+    yk_idle_t s;
+    int64_t at = 0;
+    // Untouched: dark at the screen-off time, then back to Yay at 30 minutes, idleS from the last use.
+    yk_idle_init(&s, 0);
+    yk_idle_out_t o = idle_run(&s, idle_in(0, 0), 0, 60000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF && !strcmp(o.why, "rest") && at == 30000 && !s.lit);
+    o = idle_run(&s, idle_in(0, 0), at + 100, 2000000, 0, &at);
+    CHECK(o.act == YK_IDLE_HOME && at == 1800000 && o.idle_s == 1800 && s.home);
+    CHECK(yk_idle_tick(&s, &(yk_idle_in_t){.now_ms = at + 100, .rules = true, .usb_known = true}).act == YK_IDLE_NONE);
+    // A touch puts it off; the shared time is read each tick (15 s: the battery's cap); 0 never.
+    yk_idle_init(&s, 0);
+    o = idle_run(&s, idle_in(0, 0), 0, 25000, 20000, &at);
+    CHECK(o.act == YK_IDLE_NONE && s.lit);
+    yk_idle_in_t low = idle_in(0, 0);
+    low.screen_off_s = 15;
+    o = idle_run(&s, low, 25100, 60000, 20000, &at);
+    CHECK(o.act == YK_IDLE_OFF && at == 35000);
+    yk_idle_init(&s, 0);
+    yk_idle_in_t never = idle_in(0, 0);
+    never.screen_off_s = 0;
+    o = idle_run(&s, never, 0, 2000000, 0, &at);
+    CHECK(o.act == YK_IDLE_NONE && s.lit);  // never dark, and so never home (it waits for dark)
+    // keep_on (yk_app_keep_screen_on: yk_app_screen_off_s() says 0) and keep_awake: never home.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t awake = idle_in(0, 0);
+    awake.keep_awake = true;
+    o = idle_run(&s, awake, 0, 2000000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF && at == 30000);  // dark all the same
+    o = idle_run(&s, awake, at + 100, 4000000, 0, &at);
+    CHECK(o.act == YK_IDLE_NONE);
+    // Plugged in, the rules off, or USB not read yet: dark, never home.
+    const bool plug[3][3] = {{true, true, true}, {true, false, false}, {false, false, true}};  // usb_known, usb, rules
+    for (int i = 0; i < 3; i++) {
+        yk_idle_init(&s, 0);
+        yk_idle_in_t in = idle_in(0, 0);
+        in.usb_known = plug[i][0], in.usb = plug[i][1], in.rules = plug[i][2];
+        o = idle_run(&s, in, 0, 4000000, 0, &at);
+        CHECK(o.act == YK_IDLE_OFF);
+        o = idle_run(&s, in, at + 100, 4000000, 0, &at);
+        CHECK(o.act == YK_IDLE_NONE);
+    }
+    // The cable pulled is a use: home 30 minutes from then.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t usb = idle_in(0, 0);
+    usb.usb = true;
+    o = idle_run(&s, usb, 0, 600000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF);
+    o = idle_run(&s, usb, at + 100, 600000, 0, &at);
+    CHECK(o.act == YK_IDLE_NONE);
+    o = idle_run(&s, idle_in(0, 0), 600100, 4000000, 0, &at);
+    CHECK(o.act == YK_IDLE_HOME && at == 600100 + 1800000 && o.idle_s == 1800);
+    // own_screen: the framework never darkens it; home by the time alone, lit or not.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t own = idle_in(0, 0);
+    own.own_screen = true;
+    o = idle_run(&s, own, 0, 4000000, 0, &at);
+    CHECK(o.act == YK_IDLE_HOME && at == 1800000 && s.lit);
+    // The app darkens and lights it: off at once (own_screen too), on at once and a use; on wins over off.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t ask = idle_in(1000, 1000);
+    ask.own_screen = true, ask.off_asked = true;
+    o = yk_idle_tick(&s, &ask);
+    CHECK(o.act == YK_IDLE_OFF && !strcmp(o.why, "app"));
+    ask = idle_in(5000, 5000), ask.panel_asleep = true, ask.on_asked = true, ask.off_asked = true;
+    o = yk_idle_tick(&s, &ask);
+    CHECK(o.act == YK_IDLE_ON && !strcmp(o.why, "app") && s.input_ms == 5000);
+    // A key woke it (yk_idle_wake): lit at the next tick, the rest counted from the press.
+    yk_idle_init(&s, 0);
+    o = idle_run(&s, idle_in(0, 0), 0, 60000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF);
+    yk_idle_wake(&s, 40000);
+    yk_idle_in_t w = idle_in(40050, 40050);
+    w.panel_asleep = true;
+    o = yk_idle_tick(&s, &w);
+    CHECK(o.act == YK_IDLE_ON && !strcmp(o.why, "key"));
+    o = idle_run(&s, idle_in(0, 0), 40100, 120000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF && at == 70100);  // 30 s after the wake (the tick it was lit at)
+    // A hold going on is a use all along: never dark under it.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t hold = idle_in(0, 0);
+    hold.key_down = true;
+    o = idle_run(&s, hold, 0, 100000, 0, &at);
+    CHECK(o.act == YK_IDLE_NONE && s.lit);
+    // The ring or the rest up: lit (lit again if dark), never dark under it, the rest from when it goes.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t sys = idle_in(0, 0);
+    sys.system_up = true;
+    o = idle_run(&s, sys, 0, 50000, 0, &at);
+    CHECK(o.act == YK_IDLE_NONE && s.lit);
+    o = idle_run(&s, idle_in(0, 0), 50100, 120000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF && at == 80000);
+    sys.now_ms = at + 1000, sys.panel_asleep = true;
+    CHECK(yk_idle_tick(&s, &sys).act == YK_IDLE_ON);
+    // A touch while it fades out lights it again; once the fade is over the panel reads none.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t fade = idle_in(30000, 30000);
+    o = yk_idle_tick(&s, &fade);
+    CHECK(o.act == YK_IDLE_OFF);
+    fade = idle_in(30100, 30100), fade.fading = true;  // untouched
+    CHECK(yk_idle_tick(&s, &fade).act == YK_IDLE_NONE && !s.lit);
+    fade = idle_in(30200, 50), fade.fading = true;  // touched 50 ms ago
+    o = yk_idle_tick(&s, &fade);
+    CHECK(o.act == YK_IDLE_ON && !strcmp(o.why, "touch") && s.lit);
+    // The panel put to sleep by the app's own hand: dark (nothing to do); woken so: lit and a use.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t panel = idle_in(1000, 1000);
+    panel.panel_asleep = true;
+    CHECK(yk_idle_tick(&s, &panel).act == YK_IDLE_NONE && !s.lit);
+    panel = idle_in(9000, 9000);
+    CHECK(yk_idle_tick(&s, &panel).act == YK_IDLE_NONE && s.lit && s.input_ms == 9000);
+    // Leaving (or the battery's sleep): nothing.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t gone = idle_in(100000, 100000);
+    gone.leaving = true;
+    CHECK(yk_idle_tick(&s, &gone).act == YK_IDLE_NONE && s.lit);
+    CHECK(!strcmp(yk_idle_do_name(YK_IDLE_HOME), "home"));
+}
+
+static void test_dark_keys(void) {
+    yk_dark_keys_t k;
+    // Lit: everything as ever.
+    yk_dark_keys_init(&k);
+    const int lit[] = {YK_KEY_DOWN, YK_KEY_UP, YK_KEY_TAP};
+    for (int i = 0; i < 3; i++) CHECK(yk_dark_key(&k, false, lit[i], i) == YK_DARK_PASS);
+    // Dark, a short press: lit at its release, its DOWN, UP and TAP nobody's.
+    yk_dark_keys_init(&k);
+    CHECK(yk_dark_key(&k, true, YK_KEY_DOWN, 100) == YK_DARK_EAT && k.held && k.down_ms == 100 && k.pressed);
+    CHECK(yk_dark_key(&k, true, YK_KEY_UP, 250) == YK_DARK_EAT_WAKE && !k.pressed);
+    CHECK(yk_dark_key(&k, false, YK_KEY_TAP, 250) == YK_DARK_EAT);
+    CHECK(yk_dark_key(&k, false, YK_KEY_DOWN, 2000) == YK_DARK_PASS);  // the next press is the app's
+    // BOSS-2's: hold_ms 500, let go at 400 ms: no HOLD came, so the app hears nothing and the screen is lit.
+    yk_dark_keys_init(&k);
+    CHECK(yk_dark_key(&k, true, YK_KEY_DOWN, 0) == YK_DARK_EAT);
+    CHECK(yk_dark_key(&k, true, YK_KEY_UP, 400) == YK_DARK_EAT_WAKE);
+    CHECK(yk_dark_key(&k, false, YK_KEY_TAP, 400) == YK_DARK_EAT);
+    // Dark, a hold: at the driver's HOLD lit, the held DOWN first and then the HOLD; its UP as ever.
+    yk_dark_keys_init(&k);
+    CHECK(yk_dark_key(&k, true, YK_KEY_DOWN, 1000) == YK_DARK_EAT);
+    CHECK(yk_dark_key(&k, true, YK_KEY_HOLD, 1300) == YK_DARK_HELD_WAKE && !k.held && k.down_ms == 1000);
+    CHECK(yk_dark_key(&k, false, YK_KEY_UP, 5000) == YK_DARK_PASS && !k.pressed);
+    // Dark, a double click: the first press lights it; the second and its DOUBLE (the ring) as ever.
+    yk_dark_keys_init(&k);
+    CHECK(yk_dark_key(&k, true, YK_KEY_DOWN, 0) == YK_DARK_EAT);
+    CHECK(yk_dark_key(&k, true, YK_KEY_UP, 120) == YK_DARK_EAT_WAKE);
+    CHECK(yk_dark_key(&k, false, YK_KEY_DOWN, 300) == YK_DARK_PASS);  // delay_tap: its TAP was held back, never sent
+    CHECK(yk_dark_key(&k, false, YK_KEY_UP, 400) == YK_DARK_PASS);
+    CHECK(yk_dark_key(&k, false, YK_KEY_DOUBLE, 400) == YK_DARK_PASS);
+    // A press that began lit stays the app's when the screen goes dark under it (the app darkened it at its DOWN).
+    yk_dark_keys_init(&k);
+    CHECK(yk_dark_key(&k, false, YK_KEY_DOWN, 0) == YK_DARK_PASS);
+    CHECK(yk_dark_key(&k, true, YK_KEY_UP, 100) == YK_DARK_PASS);
+    CHECK(yk_dark_key(&k, true, YK_KEY_TAP, 100) == YK_DARK_PASS);
+}
+
+/** The key's edges (edge_t: at, down) through the real driver's state machine with `cfg`, every event through
+ *  yk_dark_key from dark: what the app gets, one letter an event (D HOLD-H U T DOUBLE-W; a held DOWN given back goes
+ *  first), into `got`. True when the screen ended lit. */
+static bool dark_script(const yk_key_config_t *cfg, const edge_t *edges, int n, int64_t end_ms, char *got) {
+    static const char letters[] = "?DHUTW";
+    yk_key_sm_t sm;
+    yk_key_sm_init(&sm, cfg);
+    yk_dark_keys_t k;
+    yk_dark_keys_init(&k);
+    bool dark = true;
+    int g = 0, e = 0;
+    yk_key_event_t ev[YK_KEY_SM_MAX_EVENTS];
+    for (int64_t t = 0; t <= end_ms; t += 5) {
+        const int m = e < n && edges[e].at == t ? yk_key_sm_edge(&sm, edges[e].down, t, ev) : yk_key_sm_tick(&sm, t, ev);
+        if (e < n && edges[e].at == t) e++;
+        for (int i = 0; i < m; i++) {
+            const yk_dark_do_t d = yk_dark_key(&k, dark, ev[i].type, ev[i].at_ms);
+            if (d == YK_DARK_EAT_WAKE || d == YK_DARK_HELD_WAKE) dark = false;
+            if (d == YK_DARK_HELD_WAKE) got[g++] = 'D';
+            if (d == YK_DARK_PASS || d == YK_DARK_HELD_WAKE) got[g++] = letters[ev[i].type];
+        }
+    }
+    got[g] = 0;
+    return !dark && !k.pressed && !k.held;
+}
+
+static void test_dark_keys_driver(void) {
+    char got[32];
+    const yk_key_config_t delay = {.delay_tap = true}, plain = {0}, drop = {.delay_tap = true, .drop_tap_before_hold = true},
+                          slow = {.hold_ms = 500};
+    // BOSS-2 12-09: short press to light it, then within 450 ms held. The driver (delay_tap): DOWN1 UP1 DOWN2 TAP1 HOLD2
+    // UP2. TAP1 is the lighting press's: nobody's; the hold is the app's from its DOWN.
+    const edge_t short_hold[] = {{0, true}, {100, false}, {300, true}, {1500, false}};
+    CHECK(dark_script(&delay, short_hold, 4, 2000, got) && !strcmp(got, "DHU"));
+    CHECK(dark_script(&plain, short_hold, 4, 2000, got) && !strcmp(got, "DHU"));  // DOWN1 UP1 TAP1 DOWN2 HOLD2 UP2
+    CHECK(dark_script(&drop, short_hold, 4, 2000, got) && !strcmp(got, "DHU"));   // TAP1 dropped by the driver
+    // A double click from dark: the ring's, as ever (its second press the app's to the end).
+    const edge_t dbl[] = {{0, true}, {100, false}, {250, true}, {350, false}};
+    CHECK(dark_script(&delay, dbl, 4, 1000, got) && !strcmp(got, "DUW"));
+    CHECK(dark_script(&plain, dbl, 4, 1000, got) && !strcmp(got, "DUW"));
+    // One short press: lit, the app hears nothing, its TAP late (delay_tap) or at once.
+    const edge_t one[] = {{0, true}, {100, false}};
+    CHECK(dark_script(&delay, one, 2, 1000, got) && !got[0]);
+    CHECK(dark_script(&plain, one, 2, 1000, got) && !got[0]);
+    // BOSS-2 12-08: hold_ms 500, let go at 400 ms: no HOLD came, nothing for the app, lit.
+    const edge_t early[] = {{0, true}, {400, false}};
+    CHECK(dark_script(&slow, early, 2, 1500, got) && !got[0]);
+    // Held from dark: the DOWN given back at the driver's HOLD, then HOLD and UP.
+    const edge_t hold[] = {{0, true}, {1000, false}};
+    CHECK(dark_script(&delay, hold, 2, 1500, got) && !strcmp(got, "DHU"));
+    CHECK(dark_script(&slow, hold, 2, 1500, got) && !strcmp(got, "DHU"));
+    // Leaving failed in the middle of a press: its state goes.
+    yk_dark_keys_t k;
+    yk_dark_keys_init(&k);
+    yk_dark_key(&k, true, YK_KEY_DOWN, 0);
+    yk_dark_keys_reset(&k);
+    CHECK(!k.pressed && !k.held && !k.eat_tap);
+    CHECK(yk_dark_key(&k, false, YK_KEY_UP, 50) == YK_DARK_PASS);
+}
+
+static void test_idle_keep(void) {
+    yk_idle_t s;
+    int64_t at = 0;
+    // keep_on (a round's results) 40 minutes untouched: never dark, never home; once off, dark 30 s later and home 30
+    // minutes after that end, not at once (BOSS-2 12-09).
+    yk_idle_init(&s, 0);
+    yk_idle_in_t on = idle_in(0, 0);
+    on.keep_on = true, on.screen_off_s = 0;  // yk_app_screen_off_s() says 0 while kept on
+    yk_idle_out_t o = idle_run(&s, on, 0, 2400000, 0, &at);
+    CHECK(o.act == YK_IDLE_NONE && s.lit);
+    o = idle_run(&s, idle_in(0, 0), 2400100, 2500000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF && at == 2400000 + 30000);
+    o = idle_run(&s, idle_in(0, 0), at + 100, 5000000, 0, &at);
+    CHECK(o.act == YK_IDLE_HOME && at == 2400000 + 1800000 && o.idle_s == 1800);
+    // keep_awake (a sound in the dark) 40 minutes: dark at 30 s as ever (no use), home 30 minutes from its end.
+    yk_idle_init(&s, 0);
+    yk_idle_in_t aw = idle_in(0, 0);
+    aw.keep_awake = true;
+    o = idle_run(&s, aw, 0, 2400000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF && at == 30000);
+    o = idle_run(&s, aw, at + 100, 2400000, 0, &at);
+    CHECK(o.act == YK_IDLE_NONE);
+    o = idle_run(&s, idle_in(0, 0), 2400100, 5000000, 0, &at);
+    CHECK(o.act == YK_IDLE_HOME && at == 2400100 + 1800000 && o.idle_s == 4200 && s.awake_end_ms == 2400100);  // idleS: since the use
+    // Going home failed: all as before it (home again after 5 s, then 30 s, then 5 minutes), a key wakes it meanwhile.
+    yk_idle_init(&s, 0);
+    o = idle_run(&s, idle_in(0, 0), 0, 2000000, 0, &at);
+    CHECK(o.act == YK_IDLE_OFF);
+    o = idle_run(&s, idle_in(0, 0), at + 100, 2000000, 0, &at);
+    CHECK(o.act == YK_IDLE_HOME && at == 1800000);
+    yk_idle_home_failed(&s, 1800500);
+    CHECK(!s.home && s.home_after_ms == 1805500);
+    yk_idle_wake(&s, 1801000);
+    yk_idle_in_t w = idle_in(1801050, 1801050);
+    w.panel_asleep = true;
+    CHECK(yk_idle_tick(&s, &w).act == YK_IDLE_ON);  // the key wakes it, and that is a use: home 30 minutes from it
+    yk_idle_init(&s, 0);
+    s.lit = false, s.dark_ms = 30000;
+    yk_idle_home_failed(&s, 1800000);
+    o = idle_run(&s, idle_in(0, 0), 1800100, 1806000, 0, &at);
+    CHECK(o.act == YK_IDLE_HOME && at == 1805000);
+    yk_idle_home_failed(&s, at);
+    CHECK(s.home_after_ms == at + 30000);
+    yk_idle_home_failed(&s, at);
+    yk_idle_home_failed(&s, at);
+    CHECK(s.home_after_ms == at + 300000 && s.home_fails == 4);
+    // Lit again at the panel's brightness from before (a night light's own), the shared one when not known, capped low.
+    CHECK(yk_idle_lit_level(12, 80, false, 60) == 12 && yk_idle_lit_level(0, 80, false, 60) == 80);
+    CHECK(yk_idle_lit_level(90, 80, true, 60) == 60 && yk_idle_lit_level(0, 40, true, 60) == 40);
+}
+
+/** Ticks from 0 with sound playing as `on(t)` says and keep_awake (the app's, or the microphones) as `awake(t)`, nobody
+ *  using it from 0: when it goes home (-1 never), its idleS into *idle_s. */
+static int64_t audio_home_at(bool (*on)(int64_t), bool (*awake)(int64_t), int64_t end, int *idle_s) {
+    yk_idle_t s;
+    yk_idle_init(&s, 0);
+    for (int64_t t = 0; t <= end; t += YK_IDLE_TICK_MS) {
+        yk_idle_in_t in = idle_in(t, t);
+        in.playing = on(t), in.keep_awake = awake(t), in.panel_asleep = !s.lit;
+        const yk_idle_out_t o = yk_idle_tick(&s, &in);
+        if (o.act == YK_IDLE_HOME) {
+            if (idle_s) *idle_s = o.idle_s;
+            return t;
+        }
+    }
+    return -1;
+}
+static bool beep_20min(int64_t t) { return t > 0 && t % 1200000 < 300; }     // a reminder's 0.3 s every 20 minutes
+static bool radio(int64_t t) { return t >= 60000; }                          // playing on from the first minute
+static bool hour(int64_t t) { return t >= 60000 && t < 3660000; }            // an hour of it, then quiet
+static bool short4(int64_t t) { return t >= 100000 && t < 104000; }          // 4 s once
+static bool late_long(int64_t t) { return t >= 1798000 && t < 2398000; }     // 10 minutes from 29:58
+static bool bits50(int64_t t) { return t >= 100000 && t < 104000 && t % 400 < 300; }   // 4 s of it, 100 ms gaps
+static bool bits1500(int64_t t) { return t >= 100000 && t < 108000 && (t - 100000) % 2500 < 1000; }  // 1 s on, 1.5 s off
+static bool bits2500(int64_t t) { return t >= 100000 && t < 110000 && (t - 100000) % 3500 < 1000; }  // 1 s on, 2.5 s off
+static bool never(int64_t t) { (void)t; return false; }
+static bool always(int64_t t) { (void)t; return true; }
+
+static void test_idle_audio(void) {
+    int idle = 0;
+    // BOSS-2 12-09: a sound under 5 s puts nothing off; sound alone holds it 2 hours after the last use at most, and
+    // idleS is then the time since that use; keep_awake (the app's, or the microphones open) has no such end.
+    CHECK(audio_home_at(beep_20min, never, 4 * 3600000LL, &idle) == 1800000 && idle == 1800);
+    CHECK(audio_home_at(short4, never, 4 * 3600000LL, NULL) == 1800000);
+    CHECK(audio_home_at(radio, never, 5 * 3600000LL, &idle) == 7200000 && idle == 7200);
+    CHECK(audio_home_at(hour, never, 5 * 3600000LL, &idle) == 3660000 - 100 + 1800000 && idle == 5459);
+    CHECK(audio_home_at(never, always, 5 * 3600000LL, NULL) == -1);  // the recording card's long recording
+    CHECK(audio_home_at(radio, always, 5 * 3600000LL, NULL) == -1);
+    // Sounding now is never cut: 10 minutes from 29:58 go on, home 30 minutes after them.
+    CHECK(audio_home_at(late_long, never, 5 * 3600000LL, &idle) == 2398000 - 100 + 1800000 && idle == 4197);
+    // Bits of one sound, gaps under 2 s, are one stretch: 4 s of them put nothing off, 8 s of them do (from the last);
+    // with gaps of 2.5 s each bit is a stretch of its own and none puts anything off.
+    CHECK(audio_home_at(bits50, never, 4 * 3600000LL, NULL) == 1800000);
+    CHECK(audio_home_at(bits1500, never, 4 * 3600000LL, NULL) == 107900 + 1800000);
+    CHECK(audio_home_at(bits2500, never, 4 * 3600000LL, NULL) == 1800000);
+    // keep_awake's end (#3678): home 30 minutes after it, idleS the real time since the last use.
+    CHECK(audio_home_at(never, hour, 5 * 3600000LL, &idle) == 3660000 + 1800000 && idle == 5460);
+    // ④: dark again before the lighting press's TAP came (the app darkened it at once): the next press is the one now,
+    // and the TAP it ends with is eaten as its own, once.
+    yk_dark_keys_t k;
+    yk_dark_keys_init(&k);
+    CHECK(yk_dark_key(&k, true, YK_KEY_DOWN, 0) == YK_DARK_EAT);
+    CHECK(yk_dark_key(&k, true, YK_KEY_UP, 100) == YK_DARK_EAT_WAKE && k.eat_tap);
+    CHECK(yk_dark_key(&k, true, YK_KEY_DOWN, 300) == YK_DARK_EAT && k.held && !k.eat_tap);
+    CHECK(yk_dark_key(&k, true, YK_KEY_UP, 400) == YK_DARK_EAT_WAKE && k.eat_tap);
+    CHECK(yk_dark_key(&k, false, YK_KEY_TAP, 850) == YK_DARK_EAT && !k.eat_tap);
+    CHECK(yk_dark_key(&k, false, YK_KEY_DOWN, 2000) == YK_DARK_PASS);
+}
+
 int main(void) {
     test_keys();
     test_dtap();
@@ -1174,6 +1535,11 @@ int main(void) {
     test_power_watch();
     test_power_usb();
     test_settings();
+    test_idle();
+    test_dark_keys();
+    test_dark_keys_driver();
+    test_idle_keep();
+    test_idle_audio();
     printf("yaykit_app host tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

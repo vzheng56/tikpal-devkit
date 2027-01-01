@@ -16,6 +16,9 @@
 #include <stdint.h>
 #include "cJSON.h"
 #include "esp_err.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"  // host tests say theirs with -D
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,9 +32,17 @@ typedef enum {
     YK_WIFI_FAILED,  // retries continue in the background with a longer delay
 } yk_wifi_state_t;
 
-/** Starts the station and connects with stored credentials, if any. */
+/** Starts the station and connects with stored credentials, if any. Call it from a task whose stack is in internal RAM
+ *  (app_main, or a task made with xTaskCreatePinnedToCore): starting reads and writes NVS, and with the stack in PSRAM
+ *  ESP-IDF stops the device with an assert (review rule F-12). From a PSRAM stack it starts nothing and returns
+ *  ESP_ERR_INVALID_STATE (YK_WIFI start refused). Started already: ESP_OK, from any task. */
 esp_err_t yk_wifi_start(void);
 yk_wifi_state_t yk_wifi_state(void);
+/** A network to join is remembered (one or more, as yk_wifi_start() reads them): what YK_WIFI_UNCONFIGURED says when
+ *  the radio is on, said all the same while the main firmware holds it off (its state YK_WIFI_OFF then, never
+ *  UNCONFIGURED, the networks kept). Before yk_wifi_start(): false. Any task. Ask this, not the state, for
+ *  「配没配 Wi-Fi」 (0.3.9 候选 12-19: a device with no Wi-Fi at all was taken for one with). */
+bool yk_wifi_known(void);
 /** ESP-IDF's wifi_err_reason_t of the last time the router went (0: none yet this start). For the report's
  *  net.last.wifiReason (Yay 0.1.20, yaykit_session links it weakly). Any task. */
 uint8_t yk_wifi_last_reason(void);

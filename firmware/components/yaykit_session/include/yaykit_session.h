@@ -74,6 +74,17 @@ void yk_session_kick(void);
 void yk_session_forget_ticket(void);
 /** Close and reconnect (a new token after session.reauth is sent with `auth` instead; this is for 4001). */
 void yk_session_reconnect(void);
+/** Quick PONG (Yay 0.3.3, 统管 12-02; yk_conn_pong.h): on, the connection's PING goes every 5 s instead of 20, and
+ *  10 s with no PONG drops it at once (`YAY_NET drop cause=pong_quick`) to reconnect as after any drop, rather than
+ *  after the client's own 45 s; off, 20 s and 45 s as ever. Judged by PONGs, never by data frames. Yay turns it on for
+ *  思考中 and 回话中 (YAY_THINKING, YAY_REPLYING) only. Kept until changed: the session's task applies it to the
+ *  connection up and to each next one, and the 10 s start over at each change and at each connection (asked again as
+ *  it is: no change, the 10 s go on). Any task; before the start it is only kept.
+ *  Nothing on the USB bridge. */
+void yk_session_quick_pong(bool on);
+/** The session's last drop was quick PONG's (no PONG in 10 s while on): for on_state's YK_SESSION_DOWN, which the
+ *  session's task calls right after it. False again from the next connection tried. */
+bool yk_session_quick_pong_dropped(void);
 /** The production session follows the device's region (两套部署: an activation stored another one, so yk_session_url()
  *  is another address now): from the next connection on it goes to yk_session_url(), without a restart; a connection
  *  up or being made now is dropped and the back-off cut short. ESP_OK and nothing done when it is there already. It
@@ -122,6 +133,7 @@ void yk_session_drop_taken(uint32_t n);
  *  those are (yaykit_cloud's yk_voice_consent.h), NVS written here: an internal-RAM stack (the console's). Nothing is sent,
  *  on_message hears nothing: the caller tells its own loop. Not built in a release. */
 void yk_session_dev_voice(int8_t said);
+
 
 /** `session stat` and, in development builds, `ys <c|d|t|b> [base64]` for the USB bridge. */
 esp_err_t yk_session_register_console(void);
